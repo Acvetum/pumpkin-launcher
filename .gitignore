@@ -3,6 +3,7 @@ target/
 node_modules/
 dist/
 portable/
+release-artifacts/
 src-tauri/gen/
 
 # Portable runtime data (never commit user instances, configs, Java, or caches)
