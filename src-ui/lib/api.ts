@@ -1,0 +1,221 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AccountProfile,
+  AppPaths,
+  CapeStyle,
+  CreateInstanceRequest,
+  DiscordWidgetData,
+  Edition,
+  FabricLoaderOption,
+  InstalledModFile,
+  InstanceProfile,
+  LauncherConfig,
+  McPanoramaItem,
+  MinecraftTextures,
+  ModCompatInfo,
+  ModrinthSearchItem,
+  OfficialBackgroundItem,
+  PatchNotesFeed,
+  RuntimeSnapshot,
+  RustBinaryStatus,
+  RustReleaseOption,
+  ScreenshotGroup,
+  SkinVariant,
+} from "../types";
+
+export const DEFAULT_SERVER_PROD = "play.pumpkincraft.net:25565";
+export const DEFAULT_SERVER_LOCAL = "localhost:25565";
+export const DEFAULT_MC_VERSION = "26.3";
+export const DEFAULT_POMME_REPO = "PommeMC/Client";
+export const HORIZON_DOWNLOAD_URL = "https://playhorizon.dev/download";
+export const POMME_GITHUB_URL = "https://github.com/PommeMC/Client";
+
+export const api = {
+  getConfig: () => invoke<LauncherConfig>("get_config"),
+  saveConfig: (config: LauncherConfig) => invoke<LauncherConfig>("save_config", { config }),
+  resetConfig: () => invoke<LauncherConfig>("reset_config"),
+  setDiscordScreen: (screen: string) => invoke<void>("set_discord_screen", { screen }),
+  addOfflineAccount: (params: {
+    username: string;
+    skinVariant?: SkinVariant;
+    accentColor?: string;
+    cape?: CapeStyle;
+  }) =>
+    invoke<LauncherConfig>("add_offline_account", {
+      username: params.username,
+      skinVariant: params.skinVariant ?? null,
+      accentColor: params.accentColor ?? null,
+      cape: params.cape ?? null,
+    }),
+  selectAccount: (accountId: string) =>
+    invoke<LauncherConfig>("select_account", { accountId }),
+  updateAccount: (params: {
+    accountId: string;
+    username?: string;
+    skinVariant?: SkinVariant;
+    accentColor?: string;
+    cape?: CapeStyle;
+  }) =>
+    invoke<LauncherConfig>("update_account", {
+      accountId: params.accountId,
+      username: params.username ?? null,
+      skinVariant: params.skinVariant ?? null,
+      accentColor: params.accentColor ?? null,
+      cape: params.cape ?? null,
+    }),
+  deleteAccount: (accountId: string) =>
+    invoke<LauncherConfig>("delete_account", { accountId }),
+  createInstance: (req: CreateInstanceRequest) =>
+    invoke<LauncherConfig>("create_instance", { req }),
+  duplicateInstance: (sourceId: string, newName: string) =>
+    invoke<LauncherConfig>("duplicate_instance", { sourceId, newName }),
+  deleteInstance: (instanceId: string, deleteFiles: boolean) =>
+    invoke<LauncherConfig>("delete_instance", { instanceId, deleteFiles }),
+  getSnapshot: () => invoke<RuntimeSnapshot>("get_snapshot"),
+  getPaths: (instanceId?: string) =>
+    invoke<AppPaths>("get_paths", { instanceId: instanceId ?? null }),
+  pingServer: (address: string) => invoke<void>("ping_server", { address }),
+  fetchServerIcon: (address: string) => invoke<string | null>("fetch_server_icon", { address }),
+  checkConnectivity: () => invoke<boolean>("check_connectivity"),
+  getInstalledInstances: () => invoke<string[]>("get_installed_instances"),
+  loginMicrosoft: (accountId?: string) =>
+    invoke<void>("login_microsoft", { accountId: accountId ?? null }),
+  logoutMicrosoft: (accountId?: string) =>
+    invoke<LauncherConfig>("logout_microsoft", { accountId: accountId ?? null }),
+  launchGame: (instanceId?: string) =>
+    invoke<void>("launch_game", { instanceId: instanceId ?? null }),
+  stopGame: (pid: number, instanceId?: string) =>
+    invoke<void>("stop_game", { pid, instanceId: instanceId ?? null }),
+  clearLogs: () => invoke<void>("clear_logs"),
+  fetchMinecraftVersions: () => invoke<string[]>("fetch_minecraft_versions"),
+  fetchFabricLoaderVersions: (mcVersion: string) =>
+    invoke<FabricLoaderOption[]>("fetch_fabric_loader_versions", { mcVersion }),
+  searchModrinth: (query: string, mcVersion: string) =>
+    invoke<ModrinthSearchItem[]>("search_modrinth", { query, mcVersion }),
+  checkModsCompat: (slugs: string[], mcVersion: string) =>
+    invoke<ModCompatInfo[]>("check_mods_compat", { slugs, mcVersion }),
+  listInstalledMods: (instanceId: string) =>
+    invoke<InstalledModFile[]>("list_installed_mods", { instanceId }),
+  toggleInstalledMod: (instanceId: string, filename: string, enable: boolean) =>
+    invoke<InstalledModFile[]>("toggle_installed_mod", { instanceId, filename, enable }),
+  deleteInstalledMod: (instanceId: string, filename: string) =>
+    invoke<InstalledModFile[]>("delete_installed_mod", { instanceId, filename }),
+  fetchRustReleases: (repo: string) =>
+    invoke<RustReleaseOption[]>("fetch_rust_releases", { repo }),
+  inspectRustBinary: (instanceId: string) =>
+    invoke<RustBinaryStatus>("inspect_rust_binary", { instanceId }),
+  downloadRustRelease: (instanceId: string, repo?: string, tag?: string) =>
+    invoke<RustBinaryStatus>("download_rust_release", {
+      instanceId,
+      repo: repo ?? null,
+      tag: tag ?? null,
+    }),
+  listScreenshots: (edition?: Edition) =>
+    invoke<ScreenshotGroup[]>("list_screenshots", { edition: edition ?? null }),
+  readScreenshotDataUrl: (instanceId: string, filename: string) =>
+    invoke<string>("read_screenshot_data_url", { instanceId, filename }),
+  deleteScreenshot: (instanceId: string, filename: string) =>
+    invoke<void>("delete_screenshot", { instanceId, filename }),
+  openScreenshotFile: (instanceId: string, filename: string) =>
+    invoke<void>("open_screenshot_file", { instanceId, filename }),
+  uploadInstanceBackground: (instanceId: string, filename: string, base64Data: string) =>
+    invoke<string>("upload_instance_background", { instanceId, filename, base64Data }),
+  readInstanceBackgroundDataUrl: (instanceId: string, filename: string) =>
+    invoke<string>("read_instance_background_data_url", { instanceId, filename }),
+  deleteInstanceBackground: (instanceId: string, filename: string) =>
+    invoke<void>("delete_instance_background", { instanceId, filename }),
+  fetchOfficialBackgrounds: () =>
+    invoke<OfficialBackgroundItem[]>("fetch_official_backgrounds"),
+  readOfficialBackgroundDataUrl: (filename: string) =>
+    invoke<string>("read_official_background_data_url", { filename }),
+  fetchMcVersionPanoramas: (instanceId: string, mcVersion: string) =>
+    invoke<McPanoramaItem[]>("fetch_mc_version_panoramas", { instanceId, mcVersion }),
+  readMcPanoramaDataUrl: (mcVersion: string, filename: string) =>
+    invoke<string>("read_mc_panorama_data_url", { mcVersion, filename }),
+  fetchPatchNotes: () => invoke<PatchNotesFeed>("fetch_patch_notes"),
+  readPatchBannerDataUrl: (filename: string) =>
+    invoke<string>("read_patch_banner_data_url", { filename }),
+  installLauncherUpdate: (downloadUrl: string, expectedSha256?: string) =>
+    invoke<void>("install_launcher_update", {
+      downloadUrl,
+      expectedSha256: expectedSha256?.trim() ? expectedSha256.trim() : null,
+    }),
+  fetchDiscordWidget: () => invoke<DiscordWidgetData>("fetch_discord_widget"),
+  fetchMinecraftTextures: (username: string, forceRefresh?: boolean) =>
+    invoke<MinecraftTextures>("fetch_minecraft_textures", {
+      username,
+      forceRefresh: forceRefresh ?? false,
+    }),
+  openFolder: (
+    kind:
+      | "root"
+      | "instances"
+      | "instance"
+      | "mods"
+      | "bin"
+      | "screenshots"
+      | "backgrounds"
+      | "logs"
+      | "java",
+    instanceId?: string
+  ) => invoke<void>("open_folder", { kind, instanceId: instanceId ?? null }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  onSnapshot: (cb: (snap: RuntimeSnapshot) => void): Promise<UnlistenFn> =>
+    listen<RuntimeSnapshot>("launcher://snapshot", (ev) => cb(ev.payload)),
+  onConfig: (cb: (cfg: LauncherConfig) => void): Promise<UnlistenFn> =>
+    listen<LauncherConfig>("launcher://config", (ev) => cb(ev.payload)),
+};
+
+export function getActiveAccount(config: LauncherConfig): AccountProfile {
+  return (
+    config.accounts.find((a) => a.id === config.selected_account_id) ??
+    config.accounts[0] ?? {
+      id: "offline-player",
+      kind: config.auth_mode,
+      username: config.offline_username || "Player",
+      uuid: null,
+      skin_variant: "classic",
+      accent_color: "#f97316",
+      cape: "auto",
+    }
+  );
+}
+
+export function getInstancesFor(config: LauncherConfig, edition: Edition): InstanceProfile[] {
+  return config.instances.filter((i) => i.edition === edition);
+}
+
+export function getActiveInstanceFor(config: LauncherConfig, edition: Edition): InstanceProfile {
+  const list = getInstancesFor(config, edition);
+  const selectedId =
+    edition === "Rust" ? config.selected_rust_instance_id : config.selected_instance_id;
+  return list.find((i) => i.id === selectedId) ?? list[0] ?? config.instances[0];
+}
+
+export function getActiveInstance(config: LauncherConfig): InstanceProfile {
+  return getActiveInstanceFor(config, "Java");
+}
+
+export function normalizeServerAddr(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.includes(":") ? trimmed : `${trimmed}:25565`;
+}
+
+export function formatServerShort(raw: string): string {
+  const norm = normalizeServerAddr(raw);
+  if (!norm) return "No Server";
+  return norm.endsWith(":25565") ? norm.slice(0, -6) : norm;
+}
+
+export function validateOfflineUsername(name: string): string | null {
+  const trimmed = name.trim();
+  if (trimmed.length < 3 || trimmed.length > 16) {
+    return "Username harus 3–16 karakter.";
+  }
+  if (!/^[A-Za-z0-9_]+$/.test(trimmed)) {
+    return "Hanya huruf, angka, dan underscore (_).";
+  }
+  return null;
+}

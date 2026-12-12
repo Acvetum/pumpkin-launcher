@@ -1,0 +1,18 @@
+# Build & dependency outputs
+target/
+node_modules/
+dist/
+portable/
+src-tauri/gen/
+
+# Portable runtime data (never commit user instances, configs, Java, or caches)
+configs/
+instances/
+jre/
+cache/
+
+# Local binaries, archives & OS junk
+*.exe
+*.zip
+.DS_Store
+Thumbs.db

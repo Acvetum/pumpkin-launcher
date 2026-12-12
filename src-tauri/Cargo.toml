@@ -1,0 +1,34 @@
+[package]
+name = "pumpkincraft-tauri"
+version = "0.2.0"
+edition = "2024"
+description = "Tauri v2 native launcher for PumpkinCraft / SkyCore"
+
+[lib]
+name = "pumpkincraft_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+anyhow = "1.0"
+keyring = { version = "4.2", features = ["windows-native-keyring-store"] }
+lighty-launcher = { version = "26.11.2", features = ["vanilla", "fabric", "modrinth", "events", "keyring"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
+secrecy = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.10", features = [] }
+tauri-plugin-single-instance = "2"
+tokio = { version = "1.0", features = ["full"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
