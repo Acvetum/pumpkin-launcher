@@ -79,6 +79,7 @@ export interface LauncherConfig {
   selected_account_id: string;
   accounts: AccountProfile[];
   minimize_on_launch: boolean;
+  minimize_to_tray: boolean;
   close_on_launch: boolean;
   sound_effects: boolean;
   discord_rpc: boolean;

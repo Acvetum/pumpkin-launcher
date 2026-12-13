@@ -237,15 +237,8 @@ export function useServerIcon(serverAddress: string): string | null {
   return icon;
 }
 
-export function getDefaultInstanceIcon(inst: InstanceProfile): string {
-  // Any instance with a server address whose server has no favicon (or is offline)
-  // uses the classic Minecraft "unknown_server" grayscale pack icon.
-  if (inst.server_address && inst.server_address.trim().length > 0) {
-    return "/assets/unknown_server.png";
-  }
-  if (inst.is_default) return "/assets/brand.png";
-  if (inst.edition === "Rust") return "/assets/pumpkin_coin.png";
-  return inst.loader_mode === "Fabric" ? "/assets/nether_portal.png" : "/assets/pumpkin_coin.png";
+export function getDefaultInstanceIcon(_inst: InstanceProfile): string {
+  return "/assets/brand.png";
 }
 
 export function sortInstances(instances: InstanceProfile[]): InstanceProfile[] {

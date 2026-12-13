@@ -366,7 +366,7 @@ export function ScreenshotsView({
                     />
                   ) : (
                     <img
-                      src={group.is_default ? "/assets/brand.png" : "/assets/pumpkin_coin.png"}
+                      src="/assets/brand.png"
                       alt={group.instance_name}
                       className="w-7 h-7 pixelated shrink-0"
                     />

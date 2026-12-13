@@ -59,6 +59,20 @@ export function SettingsView({
           <label className="inline-flex items-center gap-2.5 cursor-pointer text-stone-200">
             <input
               type="checkbox"
+              checked={config.minimize_to_tray ?? true}
+              onChange={(e) => onUpdateConfig({ minimize_to_tray: e.target.checked })}
+              className="accent-orange-500"
+            />
+            <span>
+              Sembunyikan ke System Tray saat Minimize / Close{" "}
+              <span className="text-stone-400">
+                (ikon masuk ke pojok kanan bawah taskbar; klik kanan tray untuk keluar)
+              </span>
+            </span>
+          </label>
+          <label className="inline-flex items-center gap-2.5 cursor-pointer text-stone-200">
+            <input
+              type="checkbox"
               checked={config.sound_effects ?? true}
               onChange={(e) => onUpdateConfig({ sound_effects: e.target.checked })}
               className="accent-[#3a8626]"

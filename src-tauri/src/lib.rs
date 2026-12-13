@@ -34,6 +34,8 @@ use mods::{FabricLoaderOption, InstalledModFile, ModCompatInfo, ModrinthSearchIt
 use rust_edition::{RustBinaryStatus, RustReleaseOption, stop_native_process};
 use screenshots::ScreenshotGroup;
 use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Debug, Serialize)]
@@ -1382,12 +1384,81 @@ pub fn run() {
             }
             state.sync_discord_presence();
 
-            // Gracefully clear Discord Rich Presence when the launcher window closes
+            // System Tray icon (pojok kanan bawah taskbar / hidden icons)
+            let show_item =
+                MenuItem::with_id(app, "show", "Buka Pumpkin Launcher", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let tray_quit_rpc = Arc::clone(&rpc_mgr);
+            let mut tray_builder = TrayIconBuilder::with_id("pumpkin-tray")
+                .tooltip("Pumpkin Launcher")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        tray_quit_rpc.shutdown();
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                        && let Some(win) = tray.app_handle().get_webview_window("main")
+                    {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app)?;
+
+            // Hide to System Tray on Minimize / Close when `minimize_to_tray` is enabled,
+            // and gracefully clear Discord Rich Presence when the window is destroyed.
             let close_rpc = Arc::clone(&rpc_mgr);
-            main_win.on_window_event(move |ev| {
-                if matches!(ev, tauri::WindowEvent::Destroyed) {
+            let win_cfg = Arc::clone(&state.config);
+            let win_for_events = main_win.clone();
+            main_win.on_window_event(move |ev| match ev {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let to_tray = win_cfg
+                        .lock()
+                        .map(|c| c.minimize_to_tray)
+                        .unwrap_or(true);
+                    if to_tray {
+                        api.prevent_close();
+                        let _ = win_for_events.hide();
+                    }
+                }
+                tauri::WindowEvent::Resized(_) => {
+                    let to_tray = win_cfg
+                        .lock()
+                        .map(|c| c.minimize_to_tray)
+                        .unwrap_or(true);
+                    if to_tray
+                        && win_for_events.is_minimized().unwrap_or(false)
+                        && win_for_events.is_visible().unwrap_or(false)
+                    {
+                        let _ = win_for_events.hide();
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
                     close_rpc.shutdown();
                 }
+                _ => {}
             });
 
             start_event_forwarder(

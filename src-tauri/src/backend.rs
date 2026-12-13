@@ -1020,7 +1020,11 @@ pub async fn run_launch(
                 } else if config.minimize_on_launch
                     && let Some(win) = app.get_webview_window("main")
                 {
-                    let _ = win.minimize();
+                    if config.minimize_to_tray {
+                        let _ = win.hide();
+                    } else {
+                        let _ = win.minimize();
+                    }
                 }
             }
             Err(err) => {
@@ -1444,7 +1448,11 @@ async fn run_offline_java_launch(
         } else if config.minimize_on_launch
             && let Some(win) = app.get_webview_window("main")
         {
-            let _ = win.minimize();
+            if config.minimize_to_tray {
+                let _ = win.hide();
+            } else {
+                let _ = win.minimize();
+            }
         }
     }
     emit_inner_snapshot(&inner, &app);
