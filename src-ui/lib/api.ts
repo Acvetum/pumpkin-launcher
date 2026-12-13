@@ -24,7 +24,8 @@ import type {
   SkinVariant,
 } from "../types";
 
-export const DEFAULT_SERVER_PROD = "play.pumpkincraft.net:25565";
+export const DEFAULT_SERVER_PROD =
+  import.meta.env.VITE_PUMPKIN_SERVER_IP?.trim() || "mc.pumpkinproject.my.id";
 export const DEFAULT_SERVER_LOCAL = "localhost:25565";
 export const DEFAULT_MC_VERSION = "26.3";
 export const DEFAULT_POMME_REPO = "PommeMC/Client";

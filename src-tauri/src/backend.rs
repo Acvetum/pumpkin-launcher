@@ -821,6 +821,16 @@ pub async fn run_launch(
     // 2. Ensure configured server exists inside `instances/<id>/servers.dat`
     let instance_dir = LauncherConfig::instance_dir(&instance.id);
     let mods_dir = LauncherConfig::instance_mods_dir(&instance.id);
+    // Keep original trimmed address (without forcing `:25565`) for Minecraft `servers.dat` and
+    // `--quickPlayMultiplayer` so Minecraft can resolve `_minecraft._tcp` SRV records natively.
+    let raw_server_addr = {
+        let trimmed = instance.server_address.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
     let server_target = normalize_server_addr(&instance.server_address);
 
     // 2b. Sync offline skin Resource Pack (`PumpkinSkinCache.zip`):
@@ -849,7 +859,7 @@ pub async fn run_launch(
     }
 
     if instance.auto_register_server
-        && let Some(ref addr) = server_target
+        && let Some(ref addr) = raw_server_addr
     {
         let label = if instance.is_default {
             "PumpkinCraft"
@@ -992,7 +1002,7 @@ pub async fn run_launch(
         .set(KEY_LAUNCHER_VERSION, env!("CARGO_PKG_VERSION"));
 
     if instance.auto_join_server
-        && let Some(addr) = server_target
+        && let Some(addr) = raw_server_addr
     {
         launch_builder = launch_builder.set("quickPlayMultiplayer", addr);
     }

@@ -15,7 +15,12 @@ pub const DEFAULT_INSTANCE_NAME: &str = "PumpkinCraft Official";
 pub const DEFAULT_RUST_INSTANCE_ID: &str = "pumpkincraft-rust";
 pub const DEFAULT_RUST_INSTANCE_NAME: &str = "PumpkinCraft Rust Edition";
 pub const DEFAULT_MC_VERSION: &str = "26.3";
-pub const DEFAULT_SERVER_PROD: &str = "play.pumpkincraft.net:25565";
+/// Default production Minecraft server address for the official PumpkinCraft instance.
+/// Can be overridden at compile time via `PUMPKIN_SERVER_IP` (e.g. GitHub Actions repository variable).
+pub const DEFAULT_SERVER_PROD: &str = match option_env!("PUMPKIN_SERVER_IP") {
+    Some(addr) if !addr.is_empty() => addr,
+    _ => "mc.pumpkinproject.my.id",
+};
 pub const DEFAULT_POMME_REPO: &str = "PommeMC/Client";
 
 /// Compile-time Azure App Registration Client ID (Public Client / Device Code Flow).
@@ -37,8 +42,8 @@ pub const BUILTIN_DISCORD_APP_ID: Option<&str> = match option_env!("PUMPKIN_DISC
 /// Defaults to production (`https://pumpkincraft.net`), and can be overridden via
 /// compile-time or runtime `PUMPKIN_WEB_URL` (e.g. `http://localhost:3000` for local dev).
 pub const BUILTIN_WEB_URL: &str = match option_env!("PUMPKIN_WEB_URL") {
-    Some(url) => url,
-    None => "https://pumpkincraft.net",
+    Some(url) if !url.is_empty() => url,
+    _ => "https://pumpkincraft.net",
 };
 
 pub const KEYRING_SERVICE: &str = "pumpkin-launcher";

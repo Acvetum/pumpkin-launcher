@@ -389,7 +389,7 @@ export function RustInstancesView({
               type="text"
               value={newForm.server_address ?? ""}
               onChange={(e) => setNewForm({ ...newForm, server_address: e.target.value })}
-              placeholder="play.pumpkincraft.net:25565"
+              placeholder="mc.pumpkinproject.my.id"
               className="bg-[#151518] border border-[#3a3a42] px-3 py-1.5 text-white w-80 outline-none focus:border-orange-500"
             />
 
@@ -804,7 +804,7 @@ export function RustInstancesView({
                         onChange={(e) =>
                           onUpdateInstance(inst.id, { server_address: e.target.value })
                         }
-                        placeholder="play.pumpkincraft.net:25565"
+                        placeholder="mc.pumpkinproject.my.id"
                         className="bg-[#121215] border border-[#3a3a42] px-3 py-1.5 text-white w-64 outline-none focus:border-orange-500"
                       />
                       <button
