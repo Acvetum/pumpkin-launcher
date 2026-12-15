@@ -13,7 +13,7 @@ tauri-build = { version = "2.5", features = [] }
 
 [dependencies]
 anyhow = "1.0"
-keyring = { version = "4.2", features = ["windows-native-keyring-store"] }
+keyring = "4.2"
 lighty-launcher = { version = "26.11.2", features = ["vanilla", "fabric", "modrinth", "events", "keyring"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 secrecy = "0.10"
@@ -26,6 +26,12 @@ zip = { version = "8", default-features = false, features = ["deflate"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "4.2", features = ["windows-native-keyring-store"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "4.2", features = ["zbus-secret-service-keyring-store"] }
 
 [profile.release]
 opt-level = "s"
