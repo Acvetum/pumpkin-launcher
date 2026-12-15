@@ -38,12 +38,13 @@ pub const BUILTIN_DISCORD_APP_ID: Option<&str> = match option_env!("PUMPKIN_DISC
     None => Some("1024709157393268868"),
 };
 
-/// Base URL of the PumpkinCraft website used to fetch Official Launcher Backgrounds.
-/// Defaults to production (`https://pumpkincraft.net`), and can be overridden via
+/// Base URL of the Pumpkin Project website used to fetch Official Launcher Backgrounds,
+/// Patch Notes, Release updates, and Vote/Store links.
+/// Defaults to production (`https://pumpkinproject.my.id`), and can be overridden via
 /// compile-time or runtime `PUMPKIN_WEB_URL` (e.g. `http://localhost:3000` for local dev).
 pub const BUILTIN_WEB_URL: &str = match option_env!("PUMPKIN_WEB_URL") {
     Some(url) if !url.is_empty() => url,
-    _ => "https://pumpkincraft.net",
+    _ => "https://pumpkinproject.my.id",
 };
 
 pub const KEYRING_SERVICE: &str = "pumpkin-launcher";

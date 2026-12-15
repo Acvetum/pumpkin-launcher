@@ -17,6 +17,7 @@ import type {
   ModrinthSearchItem,
   OfficialBackgroundItem,
   PatchNotesFeed,
+  PumpkinServerHub,
   RuntimeSnapshot,
   RustBinaryStatus,
   RustReleaseOption,
@@ -26,6 +27,9 @@ import type {
 
 export const DEFAULT_SERVER_PROD =
   import.meta.env.VITE_PUMPKIN_SERVER_IP?.trim() || "mc.pumpkinproject.my.id";
+export const DEFAULT_WEB_URL = (
+  import.meta.env.VITE_PUMPKIN_WEB_URL?.trim() || "https://pumpkinproject.my.id"
+).replace(/\/+$/, "");
 export const DEFAULT_SERVER_LOCAL = "localhost:25565";
 export const DEFAULT_MC_VERSION = "26.3";
 export const DEFAULT_POMME_REPO = "PommeMC/Client";
@@ -137,6 +141,7 @@ export const api = {
   fetchPatchNotes: () => invoke<PatchNotesFeed>("fetch_patch_notes"),
   readPatchBannerDataUrl: (filename: string) =>
     invoke<string>("read_patch_banner_data_url", { filename }),
+  fetchServerHub: () => invoke<PumpkinServerHub>("fetch_server_hub"),
   installLauncherUpdate: (downloadUrl: string, expectedSha256?: string) =>
     invoke<void>("install_launcher_update", {
       downloadUrl,
@@ -208,6 +213,46 @@ export function formatServerShort(raw: string): string {
   const norm = normalizeServerAddr(raw);
   if (!norm) return "No Server";
   return norm.endsWith(":25565") ? norm.slice(0, -6) : norm;
+}
+
+function extractServerHost(raw: string | null | undefined): string {
+  const trimmed = (raw ?? "").trim().toLowerCase();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 1 ? trimmed.slice(1, end) : trimmed;
+  }
+  const colonIdx = trimmed.lastIndexOf(":");
+  return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+/**
+ * Returns true when an instance's server address points to an official PumpkinCraft server
+ * (matches `/admin` SiteConfig.serverIp, DEFAULT_SERVER_PROD, or official Pumpkin domains).
+ */
+export function isPumpkinCraftServerAddress(
+  serverAddress: string,
+  officialServerIp?: string | null
+): boolean {
+  const host = extractServerHost(serverAddress);
+  if (!host) return false;
+
+  const knownHosts = new Set<string>([
+    "mc.pumpkinproject.my.id",
+    "play.pumpkincraft.net",
+    "pumpkincraft.net",
+    "pumpkinproject.my.id",
+  ]);
+  const prodHost = extractServerHost(DEFAULT_SERVER_PROD);
+  if (prodHost) knownHosts.add(prodHost);
+  const officialHost = extractServerHost(officialServerIp);
+  if (officialHost) knownHosts.add(officialHost);
+
+  if (knownHosts.has(host)) return true;
+  if (host.endsWith(".pumpkincraft.net") || host.endsWith(".pumpkinproject.my.id")) {
+    return true;
+  }
+  return false;
 }
 
 export function validateOfflineUsername(name: string): string | null {

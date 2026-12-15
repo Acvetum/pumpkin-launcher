@@ -1747,7 +1747,7 @@ async fn lookup_minecraft_srv(host: &str) -> Option<(String, u16)> {
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("PumpkinLauncher/0.2.0 (https://pumpkincraft.net)")
+        .user_agent("PumpkinLauncher/0.2.0 (https://pumpkinproject.my.id)")
         .timeout(Duration::from_millis(2500))
         .build()
         .ok()?;
@@ -1898,7 +1898,7 @@ async fn fetch_mcsrvstat_players(target: &str) -> Vec<OnlinePlayerInfo> {
     let url = format!("https://api.mcsrvstat.us/3/{addr_param}");
 
     let Ok(client) = reqwest::Client::builder()
-        .user_agent("PumpkinLauncher/0.2.0 (https://pumpkincraft.net)")
+        .user_agent("PumpkinLauncher/0.2.0 (https://pumpkinproject.my.id)")
         .timeout(Duration::from_secs(4))
         .build()
     else {

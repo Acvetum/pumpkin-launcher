@@ -23,7 +23,7 @@ use crate::config::{
 };
 use crate::servers_dat::ensure_server_registered;
 
-const USER_AGENT: &str = "PumpkinLauncher/0.4.0 (play.pumpkincraft.net)";
+const USER_AGENT: &str = "PumpkinLauncher/0.4.0 (https://pumpkinproject.my.id)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RustReleaseOption {

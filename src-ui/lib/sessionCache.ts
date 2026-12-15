@@ -5,6 +5,7 @@ import type {
   MinecraftTextures,
   OfficialBackgroundItem,
   PatchNotesFeed,
+  PumpkinServerHub,
 } from "../types";
 import { api, normalizeServerAddr } from "./api";
 
@@ -514,5 +515,75 @@ export function usePatchNotes(isOnline: boolean): {
   };
 
   return { feed, loading, refresh };
+}
+
+// Shared reactive cache for PumpkinCraft Server Hub (Vote Sites, Store URL, official Server IP)
+let serverHubCache: PumpkinServerHub | null = null;
+let serverHubInFlight: Promise<PumpkinServerHub | null> | null = null;
+const serverHubListeners = new Set<(hub: PumpkinServerHub | null) => void>();
+
+export async function refreshPumpkinServerHub(force = false): Promise<PumpkinServerHub | null> {
+  if (!force && serverHubCache !== null) {
+    return serverHubCache;
+  }
+  if (!force && serverHubInFlight) {
+    return serverHubInFlight;
+  }
+  const task = api
+    .fetchServerHub()
+    .then((hub) => {
+      serverHubCache = hub;
+      for (const fn of serverHubListeners) fn(hub);
+      return hub;
+    })
+    .catch(() => serverHubCache)
+    .finally(() => {
+      serverHubInFlight = null;
+    });
+  serverHubInFlight = task;
+  return task;
+}
+
+export function usePumpkinServerHub(isOnline: boolean): {
+  hub: PumpkinServerHub | null;
+  loading: boolean;
+  refresh: () => Promise<void>;
+} {
+  const [hub, setHub] = useState<PumpkinServerHub | null>(() => serverHubCache);
+  const [loading, setLoading] = useState(() => serverHubCache === null);
+
+  useEffect(() => {
+    serverHubListeners.add(setHub);
+    return () => {
+      serverHubListeners.delete(setHub);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const shouldForce = isOnline && (serverHubCache === null || serverHubCache.from_cache);
+    if (serverHubCache === null) setLoading(true);
+    refreshPumpkinServerHub(shouldForce).then((next) => {
+      if (!cancelled) {
+        setHub(next);
+        setLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline]);
+
+  const refresh = async () => {
+    setLoading(true);
+    try {
+      const next = await refreshPumpkinServerHub(true);
+      setHub(next);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return { hub, loading, refresh };
 }
 

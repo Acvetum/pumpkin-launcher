@@ -8,10 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::LauncherConfig;
+use crate::config::{DEFAULT_SERVER_PROD, LauncherConfig};
 use crate::screenshots::encode_base64;
 
 const MANIFEST_FILENAME: &str = "manifest.json";
+const SERVER_HUB_FILENAME: &str = "server_hub.json";
 const MAX_BANNER_BYTES: usize = 8 * 1024 * 1024;
 pub const CURRENT_LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -80,6 +81,33 @@ pub struct PatchNotesFeed {
     pub notes: Vec<PatchNoteEntry>,
     pub from_cache: bool,
     pub synced_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VoteSiteInfo {
+    pub name: String,
+    pub href: String,
+    #[serde(default)]
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PumpkinServerHub {
+    pub server_ip: String,
+    pub store_url: String,
+    #[serde(default)]
+    pub vote_sites: Vec<VoteSiteInfo>,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteServerHubResp {
+    #[serde(default, rename = "serverIp")]
+    server_ip: String,
+    #[serde(default, rename = "storeUrl")]
+    store_url: String,
+    #[serde(default, rename = "voteSites")]
+    vote_sites: Vec<VoteSiteInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -290,7 +318,10 @@ fn save_cached_feed_in(dir: &Path, feed: &PatchNotesFeed) -> anyhow::Result<()> 
             let Some(name_str) = name.to_str() else {
                 continue;
             };
-            if name_str == MANIFEST_FILENAME || keep.contains(name_str) {
+            if name_str == MANIFEST_FILENAME
+                || name_str == SERVER_HUB_FILENAME
+                || keep.contains(name_str)
+            {
                 continue;
             }
             if entry.path().is_file() {
@@ -456,6 +487,98 @@ pub fn read_patch_banner_data_url(filename: &str) -> anyhow::Result<String> {
     }
     let mime = mime_for_filename(filename);
     Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn default_server_hub(from_cache: bool) -> PumpkinServerHub {
+    PumpkinServerHub {
+        server_ip: DEFAULT_SERVER_PROD.to_string(),
+        store_url: format!("{}/store", LauncherConfig::effective_web_url()),
+        vote_sites: Vec::new(),
+        from_cache,
+    }
+}
+
+fn load_cached_server_hub_in(dir: &Path) -> PumpkinServerHub {
+    let path = dir.join(SERVER_HUB_FILENAME);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return default_server_hub(true);
+    };
+    let Ok(mut hub) = serde_json::from_str::<PumpkinServerHub>(&raw) else {
+        return default_server_hub(true);
+    };
+    hub.from_cache = true;
+    if hub.server_ip.trim().is_empty() {
+        hub.server_ip = DEFAULT_SERVER_PROD.to_string();
+    }
+    if hub.store_url.trim().is_empty() {
+        hub.store_url = format!("{}/store", LauncherConfig::effective_web_url());
+    }
+    hub
+}
+
+pub async fn sync_server_hub(is_online: bool) -> PumpkinServerHub {
+    let cache_dir = LauncherConfig::patch_notes_dir();
+    if !is_online {
+        return load_cached_server_hub_in(&cache_dir);
+    }
+
+    let base_url = LauncherConfig::effective_web_url();
+    let endpoint = format!("{base_url}/api/launcher/server-hub");
+
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent(format!("PumpkinLauncher/{CURRENT_LAUNCHER_VERSION}"))
+        .timeout(Duration::from_secs(8))
+        .build()
+    else {
+        return load_cached_server_hub_in(&cache_dir);
+    };
+
+    let Ok(resp) = client.get(&endpoint).send().await else {
+        return load_cached_server_hub_in(&cache_dir);
+    };
+    if !resp.status().is_success() {
+        return load_cached_server_hub_in(&cache_dir);
+    }
+    let Ok(parsed) = resp.json::<RemoteServerHubResp>().await else {
+        return load_cached_server_hub_in(&cache_dir);
+    };
+
+    let vote_sites: Vec<VoteSiteInfo> = parsed
+        .vote_sites
+        .into_iter()
+        .filter(|v| {
+            let href = v.href.trim();
+            !v.name.trim().is_empty()
+                && (href.starts_with("https://") || href.starts_with("http://"))
+        })
+        .map(|v| VoteSiteInfo {
+            name: v.name.trim().to_string(),
+            href: v.href.trim().to_string(),
+            icon: v.icon.trim().to_string(),
+        })
+        .collect();
+
+    let hub = PumpkinServerHub {
+        server_ip: if parsed.server_ip.trim().is_empty() {
+            DEFAULT_SERVER_PROD.to_string()
+        } else {
+            parsed.server_ip.trim().to_string()
+        },
+        store_url: if parsed.store_url.trim().is_empty() {
+            format!("{base_url}/store")
+        } else {
+            parsed.store_url.trim().to_string()
+        },
+        vote_sites,
+        from_cache: false,
+    };
+
+    let _ = std::fs::create_dir_all(&cache_dir);
+    if let Ok(json) = serde_json::to_string_pretty(&hub) {
+        let _ = std::fs::write(cache_dir.join(SERVER_HUB_FILENAME), json);
+    }
+
+    hub
 }
 
 #[cfg(test)]

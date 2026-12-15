@@ -302,3 +302,16 @@ export interface PatchNotesFeed {
   from_cache: boolean;
   synced_at_ms: number;
 }
+
+export interface VoteSiteInfo {
+  name: string;
+  href: string;
+  icon: string;
+}
+
+export interface PumpkinServerHub {
+  server_ip: string;
+  store_url: string;
+  vote_sites: VoteSiteInfo[];
+  from_cache: boolean;
+}

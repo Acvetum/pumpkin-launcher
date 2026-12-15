@@ -6,15 +6,24 @@ import {
   ExternalLink,
   Pin,
   Plus,
+  ShoppingBag,
   Sparkles,
   Wrench,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, formatServerShort, getActiveAccount, validateOfflineUsername } from "../lib/api";
+import {
+  api,
+  DEFAULT_WEB_URL,
+  formatServerShort,
+  getActiveAccount,
+  isPumpkinCraftServerAddress,
+  validateOfflineUsername,
+} from "../lib/api";
 import {
   formatLastPlayed,
   useMcVersionPanoramas,
   useOfficialBackgrounds,
+  usePumpkinServerHub,
   useSkinHead,
 } from "../lib/sessionCache";
 import type {
@@ -26,6 +35,7 @@ import type {
   RustBinaryStatus,
 } from "../types";
 import { InstanceIcon } from "./InstanceIcon";
+import { VoteModal } from "./VoteModal";
 
 interface PlayViewProps {
   config: LauncherConfig;
@@ -70,6 +80,7 @@ export function PlayView({
 }: PlayViewProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [voteModalOpen, setVoteModalOpen] = useState(false);
   const [rustBinary, setRustBinary] = useState<RustBinaryStatus | null>(null);
   const [localBgCache, setLocalBgCache] = useState<Record<string, string>>({});
   const [bgIndex, setBgIndex] = useState(0);
@@ -303,6 +314,24 @@ export function PlayView({
   const isInstanceInstalled = installedInstanceIds.includes(instance.id);
   const playBlockedOffline = !isOnline && !isInstanceInstalled;
 
+  const {
+    hub: serverHub,
+    loading: loadingServerHub,
+    refresh: refreshServerHub,
+  } = usePumpkinServerHub(isOnline);
+
+  const isPumpkinServer = useMemo(
+    () => isPumpkinCraftServerAddress(instance.server_address, serverHub?.server_ip),
+    [instance.server_address, serverHub?.server_ip]
+  );
+
+  // Close vote modal automatically if user switches to a non-PumpkinCraft instance
+  useEffect(() => {
+    if (!isPumpkinServer && voteModalOpen) {
+      setVoteModalOpen(false);
+    }
+  }, [isPumpkinServer, voteModalOpen]);
+
   return (
     <div className="flex flex-col flex-1 min-h-0">
       {/* Cinematic Full-Bleed Multi-Background Hero Landing Canvas (Max 2 DOM layers for low RAM) */}
@@ -402,6 +431,80 @@ export function PlayView({
             {snapshot.last_error && (
               <div className="text-xs text-red-400">⚠ {snapshot.last_error}</div>
             )}
+          </div>
+        )}
+
+        {/* Right-Edge Floating Quick Action Dock (Only for PumpkinCraft IP instances) */}
+        {isPumpkinServer && (
+          <div className="absolute right-5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2.5">
+            {/* 1. Vote Server */}
+            <div className="relative group/action">
+              <button
+                type="button"
+                data-sfx="tab"
+                onClick={() => setVoteModalOpen(true)}
+                aria-label="Vote Server"
+                className="mc-glass-panel w-12 h-12 border-2 border-emerald-500/60 hover:border-emerald-400 hover:bg-[#1b2b1e]/90 flex items-center justify-center shadow-[0_8px_22px_rgba(0,0,0,0.75)] transition-colors"
+              >
+                <img
+                  src="/assets/pumpkin_coin.png"
+                  alt="Vote Server"
+                  className="w-7 h-7 object-contain pixelated group-hover/action:scale-110 transition-transform"
+                />
+              </button>
+              <div className="pointer-events-none opacity-0 translate-x-1 group-hover/action:opacity-100 group-hover/action:translate-x-0 transition-all duration-150 absolute right-full top-1/2 -translate-y-1/2 mr-2.5 px-2.5 py-1.5 bg-[#121216]/95 border border-emerald-500/70 text-[11px] text-white whitespace-nowrap shadow-[0_8px_20px_rgba(0,0,0,0.85)] flex items-center gap-1.5">
+                <span>Vote Server</span>
+                {serverHub && serverHub.vote_sites.length > 0 && (
+                  <span className="px-1 py-0.5 text-[9px] bg-emerald-950 border border-emerald-500/70 text-emerald-300">
+                    {serverHub.vote_sites.length}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 2. Redeem Code (Coming Soon) */}
+            <div className="relative group/action">
+              <button
+                type="button"
+                data-sfx="none"
+                disabled
+                aria-label="Redeem Code (Coming Soon)"
+                className="mc-glass-panel relative w-12 h-12 border-2 border-stone-600/70 bg-[#15151a]/80 flex items-center justify-center shadow-[0_8px_22px_rgba(0,0,0,0.75)] cursor-not-allowed"
+              >
+                <img
+                  src="/assets/gifts.png"
+                  alt="Redeem Code"
+                  className="w-6 h-6 object-contain pixelated grayscale opacity-60 -mt-1"
+                />
+                <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1 py-[1px] text-[8px] tracking-wider bg-amber-950/95 border border-amber-500/80 text-amber-300 leading-none">
+                  SOON
+                </span>
+              </button>
+              <div className="pointer-events-none opacity-0 translate-x-1 group-hover/action:opacity-100 group-hover/action:translate-x-0 transition-all duration-150 absolute right-full top-1/2 -translate-y-1/2 mr-2.5 px-2.5 py-1.5 bg-[#121216]/95 border border-amber-500/70 text-[11px] text-stone-200 whitespace-nowrap shadow-[0_8px_20px_rgba(0,0,0,0.85)] flex items-center gap-1.5">
+                <span>Redeem Code</span>
+                <span className="text-[9.5px] text-amber-300">• Coming Soon</span>
+              </div>
+            </div>
+
+            {/* 3. Store */}
+            <div className="relative group/action">
+              <button
+                type="button"
+                data-sfx="success"
+                disabled={!isOnline}
+                onClick={() =>
+                  onOpenExternal(serverHub?.store_url || `${DEFAULT_WEB_URL}/store`)
+                }
+                aria-label="Store"
+                className="mc-glass-panel w-12 h-12 border-2 border-orange-500/60 hover:border-orange-400 hover:bg-[#2a1c14]/90 flex items-center justify-center shadow-[0_8px_22px_rgba(0,0,0,0.75)] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <ShoppingBag className="w-5 h-5 text-orange-400 group-hover/action:scale-110 transition-transform" />
+              </button>
+              <div className="pointer-events-none opacity-0 translate-x-1 group-hover/action:opacity-100 group-hover/action:translate-x-0 transition-all duration-150 absolute right-full top-1/2 -translate-y-1/2 mr-2.5 px-2.5 py-1.5 bg-[#121216]/95 border border-orange-500/70 text-[11px] text-white whitespace-nowrap shadow-[0_8px_20px_rgba(0,0,0,0.85)] flex items-center gap-1.5">
+                <span>{isOnline ? "Store" : "Store • Offline"}</span>
+                {isOnline && <ExternalLink className="w-3 h-3 text-orange-400" />}
+              </div>
+            </div>
           </div>
         )}
 
@@ -795,6 +898,19 @@ export function PlayView({
           </div>
         </div>
       </div>
+
+      {voteModalOpen && (
+        <VoteModal
+          username={activeAccount.username}
+          skinHead={activeSkinHead}
+          isOnline={isOnline}
+          hub={serverHub}
+          loading={loadingServerHub}
+          onRefresh={refreshServerHub}
+          onOpenExternal={onOpenExternal}
+          onClose={() => setVoteModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

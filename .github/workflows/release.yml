@@ -70,6 +70,7 @@ jobs:
       - name: Install frontend dependencies & build Vite bundle
         env:
           VITE_PUMPKIN_SERVER_IP: ${{ vars.PUMPKIN_SERVER_IP || 'mc.pumpkinproject.my.id' }}
+          VITE_PUMPKIN_WEB_URL: ${{ vars.PUMPKIN_WEB_URL || 'https://pumpkinproject.my.id' }}
         run: |
           npm ci
           npm run build
@@ -80,7 +81,7 @@ jobs:
       - name: Build Tauri release binary
         env:
           PUMPKIN_SERVER_IP: ${{ vars.PUMPKIN_SERVER_IP || 'mc.pumpkinproject.my.id' }}
-          PUMPKIN_WEB_URL: ${{ vars.PUMPKIN_WEB_URL || 'https://pumpkincraft.net' }}
+          PUMPKIN_WEB_URL: ${{ vars.PUMPKIN_WEB_URL || 'https://pumpkinproject.my.id' }}
           PUMPKIN_MS_CLIENT_ID: ${{ secrets.PUMPKIN_MS_CLIENT_ID }}
           PUMPKIN_DISCORD_APP_ID: ${{ vars.PUMPKIN_DISCORD_APP_ID || '1024709157393268868' }}
         run: cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol

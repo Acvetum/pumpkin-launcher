@@ -11,7 +11,7 @@ use tokio::sync::Semaphore;
 const MOJANG_MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const FABRIC_META_BASE: &str = "https://meta.fabricmc.net/v2/versions/loader";
 const MODRINTH_API_BASE: &str = "https://api.modrinth.com/v2";
-const USER_AGENT: &str = "PumpkinLauncher/0.3.0 (play.pumpkincraft.net)";
+const USER_AGENT: &str = "PumpkinLauncher/0.3.0 (https://pumpkinproject.my.id)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FabricLoaderOption {

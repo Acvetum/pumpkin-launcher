@@ -69,6 +69,8 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed." }
 Write-Host "`n=== [6/6] Packaging Clean Portable Zip & Computing SHA-256 ===" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $PortableDir | Out-Null
 Copy-Item -Force $ReleaseExe $PortableExe
+# Remove duplicate raw Cargo .exe so only portable/PumpkinLauncher/PumpkinLauncher.exe exists
+Remove-Item -Force $ReleaseExe -ErrorAction SilentlyContinue
 
 $bundleFiles = @($PortableExe)
 foreach ($companion in @("WebView2Loader.dll", "README-PORTABLE.txt")) {

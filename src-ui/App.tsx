@@ -12,6 +12,7 @@ import { SettingsView } from "./components/SettingsView";
 import { UpdateModal } from "./components/UpdateModal";
 import {
   api,
+  DEFAULT_WEB_URL,
   formatServerShort,
   getActiveAccount,
   getActiveInstanceFor,
@@ -510,7 +511,7 @@ export default function App() {
                 data-sfx="success"
                 onClick={() =>
                   api.openExternalUrl(
-                    patchNotesFeed?.release.donation_url || "https://pumpkincraft.net/store"
+                    patchNotesFeed?.release.donation_url || `${DEFAULT_WEB_URL}/store`
                   )
                 }
                 className="w-full py-1.5 px-2.5 bg-gradient-to-b from-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#ea580c] border border-orange-400/70 text-[10.5px] text-white tracking-wide inline-flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"

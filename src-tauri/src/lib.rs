@@ -1265,6 +1265,14 @@ fn read_patch_banner_data_url(filename: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn fetch_server_hub(
+    state: State<'_, BackendState>,
+) -> Result<patch_notes::PumpkinServerHub, String> {
+    let is_online = state.inner.lock().map(|s| s.is_online).unwrap_or(true);
+    Ok(patch_notes::sync_server_hub(is_online).await)
+}
+
+#[tauri::command]
 async fn install_launcher_update(
     app: AppHandle,
     state: State<'_, BackendState>,
@@ -1553,6 +1561,7 @@ pub fn run() {
             read_mc_panorama_data_url,
             fetch_patch_notes,
             read_patch_banner_data_url,
+            fetch_server_hub,
             install_launcher_update,
             fetch_discord_widget,
             fetch_minecraft_textures,
