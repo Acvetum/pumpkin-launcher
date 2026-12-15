@@ -14,7 +14,9 @@ use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::backend::{BackendInner, emit_inner_snapshot, normalize_server_addr};
+use crate::backend::{
+    BackendInner, emit_inner_snapshot, resolve_minecraft_server_target,
+};
 use crate::config::{
     AuthMode, Edition, InstanceProfile, LauncherConfig, RustClientSource,
     validate_offline_username,
@@ -403,7 +405,9 @@ pub async fn run_rust_launch(
     let _ = std::fs::create_dir_all(&instance_dir);
     let _ = std::fs::create_dir_all(&bin_dir);
 
-    let server_target = normalize_server_addr(&instance.server_address);
+    let server_target = resolve_minecraft_server_target(&instance.server_address)
+        .await
+        .map(|r| r.connect_addr());
     if instance.auto_register_server
         && let Some(ref addr) = server_target
     {

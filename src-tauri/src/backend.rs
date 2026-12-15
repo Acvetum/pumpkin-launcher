@@ -2,9 +2,10 @@
 //! Modrinth mods, and live logs.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use lighty_launcher::_event::ModloaderEvent;
@@ -557,7 +558,7 @@ pub async fn run_server_ping(
     icon_cache: Arc<Mutex<HashMap<String, Option<String>>>>,
     address: String,
 ) {
-    let Some(target) = normalize_server_addr(&address) else {
+    let Some(cache_key) = normalize_server_addr(&address).map(|s| s.to_ascii_lowercase()) else {
         if let Ok(mut s) = inner.lock() {
             s.server_status = ServerReachability::Offline {
                 error: "Alamat kosong".into(),
@@ -572,15 +573,25 @@ pub async fn run_server_ping(
     }
     emit_inner_snapshot(&inner, &app);
 
+    let Some(resolved) = resolve_minecraft_server_target(&address).await else {
+        if let Ok(mut s) = inner.lock() {
+            s.server_status = ServerReachability::Offline {
+                error: "Alamat tidak valid".into(),
+            };
+        }
+        emit_inner_snapshot(&inner, &app);
+        return;
+    };
+    let connect_addr = resolved.connect_addr();
+
     let started = Instant::now();
-    let res = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&target)).await;
+    let res = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&connect_addr)).await;
     let status = match res {
         Ok(Ok(mut stream)) => {
             let latency_ms = started.elapsed().as_millis() as u64;
-            let (host, port) = split_host_port(&target);
             let slp = tokio::time::timeout(
                 Duration::from_secs(3),
-                query_minecraft_slp(&mut stream, &host, port),
+                query_minecraft_slp(&mut stream, &resolved.connect_host, resolved.connect_port),
             )
             .await
             .ok()
@@ -592,7 +603,11 @@ pub async fn run_server_ping(
                 .map(|info| info.players_sample.clone())
                 .unwrap_or_default();
             if let Ok(mut cache) = icon_cache.lock() {
-                cache.insert(target.to_ascii_lowercase(), favicon.clone());
+                cache.insert(cache_key.clone(), favicon.clone());
+                let resolved_key = connect_addr.to_ascii_lowercase();
+                if resolved_key != cache_key {
+                    cache.insert(resolved_key, favicon.clone());
+                }
             }
             ServerReachability::Online {
                 latency_ms,
@@ -603,12 +618,22 @@ pub async fn run_server_ping(
                 favicon,
             }
         }
-        Ok(Err(err)) => ServerReachability::Offline {
-            error: err.to_string(),
-        },
-        Err(_) => ServerReachability::Offline {
-            error: "Timeout".into(),
-        },
+        Ok(Err(err)) => {
+            if resolved.via_srv {
+                evict_minecraft_srv_cache(&resolved.original_host);
+            }
+            ServerReachability::Offline {
+                error: err.to_string(),
+            }
+        }
+        Err(_) => {
+            if resolved.via_srv {
+                evict_minecraft_srv_cache(&resolved.original_host);
+            }
+            ServerReachability::Offline {
+                error: "Timeout".into(),
+            }
+        }
     };
 
     let needs_fallback = match &status {
@@ -631,7 +656,7 @@ pub async fn run_server_ping(
     // Fallback to mcsrvstat.us when server has players online but SLP omitted/truncated sample
     // (e.g. server exposes full player list via UDP Query instead of TCP SLP sample).
     if needs_fallback {
-        let extra_players = fetch_mcsrvstat_players(&target).await;
+        let extra_players = fetch_mcsrvstat_players(&connect_addr).await;
         if !extra_players.is_empty() {
             let mut updated = false;
             if let Ok(mut s) = inner.lock()
@@ -657,28 +682,30 @@ pub async fn fetch_or_get_cached_server_icon(
     icon_cache: &Arc<Mutex<HashMap<String, Option<String>>>>,
     address: &str,
 ) -> Option<String> {
-    let target = normalize_server_addr(address)?;
-    let key = target.to_ascii_lowercase();
+    let key = normalize_server_addr(address)?.to_ascii_lowercase();
     if let Ok(cache) = icon_cache.lock()
         && let Some(cached) = cache.get(&key)
     {
         return cached.clone();
     }
 
-    let favicon = match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&target))
-        .await
+    let resolved = resolve_minecraft_server_target(address).await?;
+    let connect_addr = resolved.connect_addr();
+
+    let favicon = match tokio::time::timeout(
+        Duration::from_secs(3),
+        TcpStream::connect(&connect_addr),
+    )
+    .await
     {
-        Ok(Ok(mut stream)) => {
-            let (host, port) = split_host_port(&target);
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                query_minecraft_slp(&mut stream, &host, port),
-            )
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .and_then(|info| info.favicon)
-        }
+        Ok(Ok(mut stream)) => tokio::time::timeout(
+            Duration::from_secs(3),
+            query_minecraft_slp(&mut stream, &resolved.connect_host, resolved.connect_port),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .and_then(|info| info.favicon),
         _ => None,
     };
 
@@ -1569,6 +1596,222 @@ pub fn normalize_server_addr(raw: &str) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedServerTarget {
+    pub original_host: String,
+    pub connect_host: String,
+    pub connect_port: u16,
+    pub via_srv: bool,
+}
+
+impl ResolvedServerTarget {
+    pub fn connect_addr(&self) -> String {
+        if self.connect_host.contains(':') && !self.connect_host.starts_with('[') {
+            format!("[{}]:{}", self.connect_host, self.connect_port)
+        } else {
+            format!("{}:{}", self.connect_host, self.connect_port)
+        }
+    }
+}
+
+static SRV_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<(String, u16)>)>>> =
+    OnceLock::new();
+
+fn srv_cache() -> &'static Mutex<HashMap<String, (Instant, Option<(String, u16)>)>> {
+    SRV_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_minecraft_srv_cache(host: &str) {
+    if let Ok(mut cache) = srv_cache().lock() {
+        cache.remove(&host.to_ascii_lowercase());
+    }
+}
+
+fn parse_raw_server_addr(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((host, port_str)) = rest.split_once("]:") {
+            let port = port_str.trim().parse::<u16>().ok()?;
+            return Some((host.trim().to_string(), Some(port)));
+        }
+        let host = rest.strip_suffix(']').unwrap_or(rest).trim();
+        if host.is_empty() {
+            return None;
+        }
+        return Some((host.to_string(), None));
+    }
+    let colon_count = trimmed.matches(':').count();
+    if colon_count == 1
+        && let Some((host, port_str)) = trimmed.rsplit_once(':')
+    {
+        let h = host.trim().trim_end_matches('.');
+        if h.is_empty() {
+            return None;
+        }
+        if let Ok(port) = port_str.trim().parse::<u16>() {
+            return Some((h.to_string(), Some(port)));
+        }
+        return None;
+    }
+    if colon_count > 1 {
+        return Some((trimmed.to_string(), None));
+    }
+    let host = trimmed.trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_string(), None))
+}
+
+fn should_lookup_minecraft_srv(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.');
+    if h.is_empty() || h.eq_ignore_ascii_case("localhost") || !h.contains('.') {
+        return false;
+    }
+    if h.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    !h.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | ':'))
+}
+
+fn parse_doh_srv_json(root: &serde_json::Value) -> Option<(String, u16)> {
+    let answers = root.get("Answer")?.as_array()?;
+    let mut best: Option<(u16, u16, u16, String)> = None;
+    for entry in answers {
+        if entry.get("type").and_then(|v| v.as_u64()) != Some(33) {
+            continue;
+        }
+        let Some(data) = entry.get("data").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let parts: Vec<&str> = data.split_whitespace().collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let (Ok(priority), Ok(weight), Ok(port)) = (
+            parts[0].parse::<u16>(),
+            parts[1].parse::<u16>(),
+            parts[2].parse::<u16>(),
+        ) else {
+            continue;
+        };
+        let target = parts[3].trim().trim_end_matches('.');
+        if port == 0 || target.is_empty() {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some((bp, bw, _, _)) => priority < *bp || (priority == *bp && weight > *bw),
+        };
+        if better {
+            best = Some((priority, weight, port, target.to_string()));
+        }
+    }
+    best.map(|(_, _, port, target)| (target, port))
+}
+
+async fn query_doh_srv_endpoint(
+    client: &reqwest::Client,
+    url: &str,
+    accept_dns_json: bool,
+) -> Option<(String, u16)> {
+    let mut req = client.get(url);
+    if accept_dns_json {
+        req = req.header("Accept", "application/dns-json");
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let root = resp.json::<serde_json::Value>().await.ok()?;
+    parse_doh_srv_json(&root)
+}
+
+async fn lookup_minecraft_srv(host: &str) -> Option<(String, u16)> {
+    let key = host.to_ascii_lowercase();
+    if let Ok(cache) = srv_cache().lock()
+        && let Some((saved_at, cached)) = cache.get(&key)
+    {
+        let ttl = if cached.is_some() {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(20)
+        };
+        if saved_at.elapsed() < ttl {
+            return cached.clone();
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("PumpkinLauncher/0.2.0 (https://pumpkincraft.net)")
+        .timeout(Duration::from_millis(2500))
+        .build()
+        .ok()?;
+
+    let qname = format!("_minecraft._tcp.{key}");
+    let cf_url = format!("https://cloudflare-dns.com/dns-query?name={qname}&type=SRV");
+    let gg_url = format!("https://dns.google/resolve?name={qname}&type=SRV");
+
+    let cf_fut = query_doh_srv_endpoint(&client, &cf_url, true);
+    let gg_fut = query_doh_srv_endpoint(&client, &gg_url, false);
+    tokio::pin!(cf_fut);
+    tokio::pin!(gg_fut);
+
+    let resolved = tokio::select! {
+        r1 = &mut cf_fut => match r1 {
+            Some(hit) => Some(hit),
+            None => gg_fut.await,
+        },
+        r2 = &mut gg_fut => match r2 {
+            Some(hit) => Some(hit),
+            None => cf_fut.await,
+        },
+    };
+
+    if let Ok(mut cache) = srv_cache().lock() {
+        if cache.len() > 128 {
+            cache.clear();
+        }
+        cache.insert(key, (Instant::now(), resolved.clone()));
+    }
+    resolved
+}
+
+/// Resolves a Minecraft Java server address into its actual TCP host & port,
+/// performing RFC 2782 `_minecraft._tcp.<host>` DNS SRV lookup when no explicit
+/// port was specified (matching native Minecraft Java client behavior).
+pub async fn resolve_minecraft_server_target(raw: &str) -> Option<ResolvedServerTarget> {
+    let (host, explicit_port) = parse_raw_server_addr(raw)?;
+    if let Some(port) = explicit_port {
+        return Some(ResolvedServerTarget {
+            original_host: host.clone(),
+            connect_host: host,
+            connect_port: port,
+            via_srv: false,
+        });
+    }
+    if should_lookup_minecraft_srv(&host)
+        && let Some((srv_host, srv_port)) = lookup_minecraft_srv(&host).await
+    {
+        return Some(ResolvedServerTarget {
+            original_host: host,
+            connect_host: srv_host,
+            connect_port: srv_port,
+            via_srv: true,
+        });
+    }
+    Some(ResolvedServerTarget {
+        original_host: host.clone(),
+        connect_host: host,
+        connect_port: 25565,
+        via_srv: false,
+    })
+}
+
 #[derive(Debug, Clone)]
 struct MinecraftSlpInfo {
     motd: Option<String>,
@@ -2169,9 +2412,45 @@ fn handle_library_event(
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_motd_text, extract_slp_players_sample, normalize_server_addr, read_varint_slice,
-        split_host_port, write_varint,
+        extract_motd_text, extract_slp_players_sample, normalize_server_addr, parse_doh_srv_json,
+        parse_raw_server_addr, read_varint_slice, should_lookup_minecraft_srv, split_host_port,
+        write_varint,
     };
+
+    #[test]
+    fn parses_doh_srv_json_with_priority_weight_and_trailing_dot() {
+        let cf_json = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                { "name": "_minecraft._tcp.mc.pumpkinproject.my.id", "type": 33, "TTL": 300, "data": "10 5 25565 backup.example.com." },
+                { "name": "_minecraft._tcp.mc.pumpkinproject.my.id", "type": 33, "TTL": 300, "data": "0 5 19195 basic-4.mineidhost.com." },
+                { "name": "_minecraft._tcp.mc.pumpkinproject.my.id", "type": 33, "TTL": 300, "data": "0 1 19196 slower.mineidhost.com" }
+            ]
+        });
+        assert_eq!(
+            parse_doh_srv_json(&cf_json),
+            Some(("basic-4.mineidhost.com".to_string(), 19195))
+        );
+
+        let no_srv = serde_json::json!({
+            "Status": 0,
+            "Answer": [{ "name": "mc.pumpkinproject.my.id", "type": 1, "data": "207.148.119.31" }]
+        });
+        assert_eq!(parse_doh_srv_json(&no_srv), None);
+
+        assert_eq!(
+            parse_raw_server_addr("mc.pumpkinproject.my.id"),
+            Some(("mc.pumpkinproject.my.id".to_string(), None))
+        );
+        assert_eq!(
+            parse_raw_server_addr("mc.pumpkinproject.my.id:19195"),
+            Some(("mc.pumpkinproject.my.id".to_string(), Some(19195)))
+        );
+        assert!(should_lookup_minecraft_srv("mc.pumpkinproject.my.id"));
+        assert!(!should_lookup_minecraft_srv("localhost"));
+        assert!(!should_lookup_minecraft_srv("207.148.119.31"));
+        assert!(!should_lookup_minecraft_srv("::1"));
+    }
 
     #[test]
     fn normalizes_server_address_with_default_port() {
