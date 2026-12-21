@@ -349,6 +349,14 @@ pub fn emit_inner_snapshot(inner: &Arc<Mutex<BackendInner>>, app: &AppHandle) {
     }
 }
 
+pub fn restore_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
 pub fn start_event_forwarder(
     app: AppHandle,
     config: Arc<Mutex<LauncherConfig>>,
@@ -361,10 +369,14 @@ pub fn start_event_forwarder(
         loop {
             match rx.next().await {
                 Ok(event) => {
+                    let game_exited = matches!(event, Event::InstanceExited(_));
                     let presence_changed = handle_library_event(&config, &inner, event);
                     emit_inner_snapshot(&inner, &app);
                     if presence_changed {
                         sync_discord_presence_parts(&config, &inner, &discord_rpc);
+                    }
+                    if game_exited {
+                        restore_main_window(&app);
                     }
                 }
                 Err(lighty_launcher::event::EventReceiveError::Lagged { skipped }) => {
@@ -1547,6 +1559,7 @@ async fn run_offline_java_launch(
     }
     emit_inner_snapshot(&inner, &app);
     sync_discord_presence_parts(&config_state, &inner, &discord_rpc);
+    restore_main_window(&app);
 }
 
 async fn resolve_fabric_version(mc_version: &str, requested: &str) -> anyhow::Result<String> {

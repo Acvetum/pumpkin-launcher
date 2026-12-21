@@ -64,9 +64,9 @@ export function SettingsView({
               className="accent-orange-500"
             />
             <span>
-              Sembunyikan ke System Tray saat Minimize / Close{" "}
+              Sembunyikan ke System Tray saat game sedang berjalan{" "}
               <span className="text-stone-400">
-                (ikon masuk ke pojok kanan bawah taskbar; klik kanan tray untuk keluar)
+                (muncul otomatis kembali saat keluar dari game; klik X saat idle langsung menutup launcher)
               </span>
             </span>
           </label>

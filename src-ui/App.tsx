@@ -10,6 +10,7 @@ import { RustInstancesView } from "./components/RustInstancesView";
 import { ScreenshotsView } from "./components/ScreenshotsView";
 import { SettingsView } from "./components/SettingsView";
 import { UpdateModal } from "./components/UpdateModal";
+import { WorldMapView } from "./components/WorldMapView";
 import {
   api,
   DEFAULT_WEB_URL,
@@ -17,6 +18,7 @@ import {
   getActiveAccount,
   getActiveInstanceFor,
   getInstancesFor,
+  isPumpkinCraftServerAddress,
 } from "./lib/api";
 import {
   primeServerIconCache,
@@ -38,7 +40,7 @@ import {
 import type { Edition, InstanceProfile, LauncherConfig, RuntimeSnapshot } from "./types";
 
 type SidebarSection = "java" | "rust" | "accounts" | "community" | "patch_notes" | "settings";
-type EditionTab = "play" | "instances" | "screenshots";
+type EditionTab = "play" | "instances" | "screenshots" | "map";
 
 const INITIAL_SNAPSHOT: RuntimeSnapshot = {
   is_online: true,
@@ -364,6 +366,10 @@ export default function App() {
   const isEditionView = sidebar === "java" || sidebar === "rust";
   const editionInstances = sortInstances(getInstancesFor(config, activeEdition));
   const activeInstance = getActiveInstanceFor(config, activeEdition);
+  const showPumpkinMapTab =
+    sidebar === "java" && isPumpkinCraftServerAddress(activeInstance.server_address);
+  const effectiveEditionTab: EditionTab =
+    editionTab === "map" && !showPumpkinMapTab ? "play" : editionTab;
   const activeAccount = getActiveAccount(config);
   const avatarSrc = activeSkinHead ?? "/assets/default_avatar.png";
 
@@ -566,14 +572,20 @@ export default function App() {
 
             {isEditionView ? (
               <div className="flex items-center gap-6 mt-2">
-                {(
-                  [
-                    ["play", "Play"],
-                    ["instances", `Instances (${editionInstances.length})`],
-                    ["screenshots", "Screenshots"],
-                  ] as const
+                {(showPumpkinMapTab
+                  ? ([
+                      ["play", "Play"],
+                      ["instances", `Instances (${editionInstances.length})`],
+                      ["screenshots", "Screenshots"],
+                      ["map", "Map"],
+                    ] as const)
+                  : ([
+                      ["play", "Play"],
+                      ["instances", `Instances (${editionInstances.length})`],
+                      ["screenshots", "Screenshots"],
+                    ] as const)
                 ).map(([id, label]) => {
-                  const active = editionTab === id;
+                  const active = effectiveEditionTab === id;
                   return (
                     <button
                       key={id}
@@ -666,7 +678,7 @@ export default function App() {
         </header>
 
         {/* Active View Content */}
-        {isEditionView && editionTab === "play" && (
+        {isEditionView && effectiveEditionTab === "play" && (
           <PlayView
             config={config}
             edition={activeEdition}
@@ -685,7 +697,7 @@ export default function App() {
           />
         )}
 
-        {sidebar === "java" && editionTab === "instances" && (
+        {sidebar === "java" && effectiveEditionTab === "instances" && (
           <InstancesView
             config={config}
             snapshot={snapshot}
@@ -711,7 +723,7 @@ export default function App() {
           />
         )}
 
-        {sidebar === "rust" && editionTab === "instances" && (
+        {sidebar === "rust" && effectiveEditionTab === "instances" && (
           <RustInstancesView
             config={config}
             snapshot={snapshot}
@@ -733,11 +745,19 @@ export default function App() {
           />
         )}
 
-        {isEditionView && editionTab === "screenshots" && (
+        {isEditionView && effectiveEditionTab === "screenshots" && (
           <ScreenshotsView
             edition={activeEdition}
             activeInstanceId={activeInstance.id}
             editionInstances={editionInstances}
+          />
+        )}
+
+        {showPumpkinMapTab && effectiveEditionTab === "map" && (
+          <WorldMapView
+            isOnline={snapshot.is_online}
+            onCheckConnectivity={handleCheckConnectivity}
+            onOpenExternal={(url) => api.openExternalUrl(url)}
           />
         )}
 

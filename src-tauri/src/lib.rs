@@ -1435,10 +1435,12 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
-            // Hide to System Tray on Minimize / Close when `minimize_to_tray` is enabled,
-            // and gracefully clear Discord Rich Presence when the window is destroyed.
+            // Hide to System Tray ONLY while a game is actively running (`running_pid.is_some()`).
+            // When idle (not playing), clicking Close (X) immediately exits the launcher.
             let close_rpc = Arc::clone(&rpc_mgr);
             let win_cfg = Arc::clone(&state.config);
+            let win_inner = Arc::clone(&state.inner);
+            let win_app = handle.clone();
             let win_for_events = main_win.clone();
             main_win.on_window_event(move |ev| match ev {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -1446,9 +1448,16 @@ pub fn run() {
                         .lock()
                         .map(|c| c.minimize_to_tray)
                         .unwrap_or(true);
-                    if to_tray {
+                    let is_playing = win_inner
+                        .lock()
+                        .map(|s| s.running_pid.is_some())
+                        .unwrap_or(false);
+                    if is_playing && to_tray {
                         api.prevent_close();
                         let _ = win_for_events.hide();
+                    } else {
+                        close_rpc.shutdown();
+                        win_app.exit(0);
                     }
                 }
                 tauri::WindowEvent::Resized(_) => {
@@ -1456,7 +1465,12 @@ pub fn run() {
                         .lock()
                         .map(|c| c.minimize_to_tray)
                         .unwrap_or(true);
-                    if to_tray
+                    let is_playing = win_inner
+                        .lock()
+                        .map(|s| s.running_pid.is_some())
+                        .unwrap_or(false);
+                    if is_playing
+                        && to_tray
                         && win_for_events.is_minimized().unwrap_or(false)
                         && win_for_events.is_visible().unwrap_or(false)
                     {

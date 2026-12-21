@@ -594,6 +594,7 @@ pub async fn run_rust_launch(
         }
     }
     emit_inner_snapshot(&inner, &app);
+    crate::backend::restore_main_window(&app);
 }
 
 pub async fn stop_native_process(pid: u32) -> anyhow::Result<()> {
