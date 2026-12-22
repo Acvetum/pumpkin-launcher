@@ -1,8 +1,10 @@
 import {
   ArrowLeft,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   FolderOpen,
   Layers,
   LayoutGrid,
@@ -12,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Tag,
@@ -29,8 +32,11 @@ import type {
   LauncherConfig,
   ModCompatInfo,
   ModToggleItem,
+  ModUpdateInfo,
   ModrinthSearchItem,
   ModrinthVersionItem,
+  PendingModDependency,
+  ResolvedModDependency,
 } from "../types";
 
 interface ModsViewProps {
@@ -40,6 +46,7 @@ interface ModsViewProps {
   isInstalled: boolean;
   onSelectInstance: (id: string) => void;
   onUpdateInstance: (id: string, patch: Partial<InstanceProfile>) => void;
+  onConfigReplaced?: (cfg: LauncherConfig) => void;
   onBack: () => void;
   onLaunchInstance?: (id: string) => void;
 }
@@ -79,6 +86,37 @@ interface VersionPickerTarget {
   currentVersionId: string | null;
   currentVersionNumber: string | null;
   currentFilename: string | null;
+}
+
+interface DependencyModalTarget {
+  parentSlug: string;
+  parentName: string;
+  deps: PendingModDependency[];
+}
+
+function openModrinthPage(slug: string) {
+  const clean = slug.trim();
+  if (!clean) return;
+  api.openExternalUrl(`https://modrinth.com/mod/${encodeURIComponent(clean)}`);
+}
+
+function resolvedDepToPending(
+  dep: ResolvedModDependency,
+  status: "manual" | "skipped"
+): PendingModDependency {
+  return {
+    project_id: dep.project_id,
+    slug: dep.slug,
+    name: dep.title,
+    description: dep.description,
+    icon_url: dep.icon_url,
+    category: dep.category ?? null,
+    version_id: dep.version_id ?? null,
+    version_number: dep.version_number ?? null,
+    filename: dep.filename ?? null,
+    download_url: dep.download_url ?? null,
+    status,
+  };
 }
 
 // In-memory session caches so icons & compat info appear immediately when returning to Edit Mods.
@@ -215,6 +253,7 @@ export function ModsView({
   isInstalled,
   onSelectInstance,
   onUpdateInstance,
+  onConfigReplaced,
   onBack,
   onLaunchInstance,
 }: ModsViewProps) {
@@ -244,13 +283,35 @@ export function ModsView({
   const browseScrollRef = useRef<HTMLDivElement | null>(null);
   const fetchedCategoriesRef = useRef<Set<string>>(new Set());
   const latestExtraModsRef = useRef<ModToggleItem[]>(instance.extra_modrinth_mods);
+  const latestDefaultModsRef = useRef<ModToggleItem[]>(instance.default_mods);
 
   const [installedFiles, setInstalledFiles] = useState<InstalledModFile[]>([]);
+  const latestInstalledFilesRef = useRef<InstalledModFile[]>([]);
   const [versionPicker, setVersionPicker] = useState<VersionPickerTarget | null>(null);
+
+  const [updateMap, setUpdateMap] = useState<Record<string, ModUpdateInfo>>({});
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatingTarget, setUpdatingTarget] = useState<string | null>(null);
+  const [rollingBackTarget, setRollingBackTarget] = useState<string | null>(null);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
+
+  const [depModalTarget, setDepModalTarget] = useState<DependencyModalTarget | null>(null);
+  const [depNotice, setDepNotice] = useState<string | null>(null);
+  const [downloadsDir, setDownloadsDir] = useState<string | null>(null);
+  const [checkingDownloads, setCheckingDownloads] = useState(false);
+  const isScanningDownloadsRef = useRef(false);
 
   const allTrackedMods = useMemo(
     () => [...instance.default_mods, ...instance.extra_modrinth_mods],
     [instance.default_mods, instance.extra_modrinth_mods]
+  );
+
+  const hasManualPendingDeps = useMemo(
+    () =>
+      allTrackedMods.some((m) =>
+        (m.pending_dependencies ?? []).some((d) => d.status === "manual")
+      ),
+    [allTrackedMods]
   );
 
   const trackedSlugsKey = useMemo(
@@ -500,6 +561,28 @@ export function ModsView({
 
   // Backfill real Modrinth categories for existing extra mods saved as generic "Modrinth".
   useEffect(() => {
+    latestDefaultModsRef.current = instance.default_mods;
+  }, [instance.default_mods]);
+
+  useEffect(() => {
+    latestInstalledFilesRef.current = installedFiles;
+  }, [installedFiles]);
+
+  useEffect(() => {
+    api
+      .getDownloadsDir()
+      .then((dir) => setDownloadsDir(dir))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setUpdateMap({});
+    setUpdateStatusMsg(null);
+    setDepModalTarget(null);
+    setDepNotice(null);
+  }, [instance.id, instance.minecraft_version]);
+
+  useEffect(() => {
     if (!isOnline) return;
     const missing = instance.extra_modrinth_mods
       .filter(
@@ -538,6 +621,278 @@ export function ModsView({
     };
   }, [instance.id, instance.extra_modrinth_mods, isOnline]);
 
+  const checkModUpdates = async () => {
+    setCheckingUpdates(true);
+    setUpdateStatusMsg(null);
+    try {
+      const list = await api.checkModUpdates(instance.id);
+      const next: Record<string, ModUpdateInfo> = {};
+      for (const info of list) {
+        next[info.slug] = info;
+      }
+      setUpdateMap(next);
+      const count = list.filter((i) => i.has_update).length;
+      setUpdateStatusMsg(
+        count > 0
+          ? `Ditemukan ${count} mod yang bisa di-update.`
+          : "Semua mod terpasang sudah versi terbaru!"
+      );
+    } catch (err) {
+      setUpdateStatusMsg(`Gagal cek update: ${String(err)}`);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const applyModUpdates = async (slugs: string[]) => {
+    if (slugs.length === 0) return;
+    setUpdatingTarget(slugs.length > 1 ? "__all__" : slugs[0]);
+    setUpdateStatusMsg(null);
+    try {
+      const updatedCfg = await api.updateInstanceMods(instance.id, slugs);
+      onConfigReplaced?.(updatedCfg);
+      setUpdateMap((prev) => {
+        const next = { ...prev };
+        for (const s of slugs) {
+          if (next[s]) {
+            next[s] = {
+              ...next[s],
+              current_version_id: next[s].latest_version_id,
+              current_version_number: next[s].latest_version_number,
+              has_update: false,
+            };
+          }
+        }
+        return next;
+      });
+      await refreshInstalled();
+      setUpdateStatusMsg(
+        slugs.length > 1
+          ? `Berhasil meng-update ${slugs.length} mod! Backup versi lama tersimpan jika butuh rollback.`
+          : `Berhasil meng-update '${slugs[0]}'!`
+      );
+    } catch (err) {
+      setUpdateStatusMsg(`Gagal update mod: ${String(err)}`);
+    } finally {
+      setUpdatingTarget(null);
+    }
+  };
+
+  const rollbackMods = async (slugs: string[]) => {
+    if (slugs.length === 0) return;
+    setRollingBackTarget(slugs.length > 1 ? "__all__" : slugs[0]);
+    setUpdateStatusMsg(null);
+    try {
+      const updatedCfg = await api.rollbackInstanceMods(instance.id, slugs);
+      onConfigReplaced?.(updatedCfg);
+      await refreshInstalled();
+      setUpdateStatusMsg(
+        slugs.length > 1
+          ? `Berhasil mengembalikan ${slugs.length} mod ke versi sebelum update!`
+          : `Berhasil mengembalikan '${slugs[0]}' ke versi sebelum update!`
+      );
+    } catch (err) {
+      setUpdateStatusMsg(`Gagal rollback mod: ${String(err)}`);
+    } finally {
+      setRollingBackTarget(null);
+    }
+  };
+
+  const patchTrackedModPendingDeps = (
+    parentSlug: string,
+    nextPending: PendingModDependency[],
+    extraModsToAdd: ModToggleItem[] = []
+  ) => {
+    const defList = latestDefaultModsRef.current;
+    const extList = latestExtraModsRef.current;
+
+    const trackedSlugs = new Set([...defList.map((m) => m.slug), ...extList.map((m) => m.slug)]);
+    const uniqueAdds = extraModsToAdd.filter((item) => {
+      if (trackedSlugs.has(item.slug)) return false;
+      trackedSlugs.add(item.slug);
+      return true;
+    });
+
+    const isDefault = defList.some((m) => m.slug === parentSlug);
+    const patch: Partial<InstanceProfile> = {};
+
+    if (isDefault) {
+      const nextDef = defList.map((m) =>
+        m.slug === parentSlug ? { ...m, pending_dependencies: nextPending } : m
+      );
+      latestDefaultModsRef.current = nextDef;
+      patch.default_mods = nextDef;
+      if (uniqueAdds.length > 0) {
+        const nextExt = [...extList, ...uniqueAdds];
+        latestExtraModsRef.current = nextExt;
+        patch.extra_modrinth_mods = nextExt;
+      }
+    } else {
+      const nextExtBase = extList.map((m) =>
+        m.slug === parentSlug ? { ...m, pending_dependencies: nextPending } : m
+      );
+      const nextExt = [...nextExtBase, ...uniqueAdds];
+      latestExtraModsRef.current = nextExt;
+      patch.extra_modrinth_mods = nextExt;
+    }
+
+    onUpdateInstance(instance.id, patch);
+  };
+
+  const scanDownloadsForManualDeps = async (showEmptyNotice = false, parentSlugOnly?: string) => {
+    if (isScanningDownloadsRef.current) return;
+    isScanningDownloadsRef.current = true;
+    if (showEmptyNotice) setCheckingDownloads(true);
+
+    try {
+      const allNow = [...latestDefaultModsRef.current, ...latestExtraModsRef.current];
+      const candidates = allNow.filter(
+        (m) =>
+          (!parentSlugOnly || m.slug === parentSlugOnly) &&
+          (m.pending_dependencies ?? []).some((d) => d.status === "manual")
+      );
+
+      let importedCount = 0;
+      const importedNames: string[] = [];
+
+      for (const parentMod of candidates) {
+        const currentPending = parentMod.pending_dependencies ?? [];
+        const remaining: PendingModDependency[] = [];
+        const addedItems: ModToggleItem[] = [];
+        let changed = false;
+
+        for (const dep of currentPending) {
+          if (dep.status !== "manual") {
+            remaining.push(dep);
+            continue;
+          }
+          try {
+            const importedFile = await api.importModFromDownloads(
+              instance.id,
+              dep.slug,
+              dep.filename ?? null,
+              true
+            );
+            if (importedFile) {
+              changed = true;
+              importedCount += 1;
+              importedNames.push(`${dep.name} (${importedFile})`);
+              const cleanName = importedFile.endsWith(".disabled")
+                ? importedFile.slice(0, -".disabled".length)
+                : importedFile;
+              addedItems.push({
+                slug: dep.slug,
+                name: dep.name,
+                description: dep.description ?? "",
+                category: "Dependency",
+                enabled: true,
+                icon_url: dep.icon_url ?? null,
+                version_id: dep.version_id ?? null,
+                version_number: dep.version_number ?? null,
+                filename: cleanName,
+                pending_dependencies: [],
+              });
+            } else {
+              remaining.push(dep);
+            }
+          } catch {
+            remaining.push(dep);
+          }
+        }
+
+        if (changed) {
+          patchTrackedModPendingDeps(parentMod.slug, remaining, addedItems);
+          setDepModalTarget((prev) => {
+            if (!prev || prev.parentSlug !== parentMod.slug) return prev;
+            if (remaining.length === 0) return null;
+            return { ...prev, deps: remaining };
+          });
+        }
+      }
+
+      if (importedCount > 0) {
+        await refreshInstalled();
+        setDepNotice(
+          `Berhasil mengambil ${importedCount} dependency dari Downloads ke folder mods/: ${importedNames.join(", ")}`
+        );
+      } else if (showEmptyNotice) {
+        setDepNotice(
+          `Belum ditemukan file .jar dependency yang lengkap di folder Downloads${downloadsDir ? ` (${downloadsDir})` : ""}.`
+        );
+      }
+    } finally {
+      isScanningDownloadsRef.current = false;
+      if (showEmptyNotice) setCheckingDownloads(false);
+    }
+  };
+
+  // Poll default Downloads folder while any mod is waiting for a manual dependency download.
+  useEffect(() => {
+    if (!hasManualPendingDeps) return;
+    scanDownloadsForManualDeps(false);
+    const id = window.setInterval(() => {
+      scanDownloadsForManualDeps(false);
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [hasManualPendingDeps, instance.id]);
+
+  const handleDepAutoDownload = (parentSlug: string, deps: PendingModDependency[]) => {
+    const newItems: ModToggleItem[] = deps.map((dep) => ({
+      slug: dep.slug,
+      name: dep.name,
+      description: dep.description ?? "",
+      category: "Dependency",
+      enabled: true,
+      icon_url: dep.icon_url ?? null,
+      version_id: dep.version_id ?? null,
+      version_number: dep.version_number ?? null,
+      filename: dep.filename ?? null,
+      pending_dependencies: [],
+    }));
+    patchTrackedModPendingDeps(parentSlug, [], newItems);
+    setDepModalTarget(null);
+    setDepNotice(
+      `Dependency wajib ditambahkan otomatis (akan diunduh saat PLAY): ${deps.map((d) => d.name).join(", ")}`
+    );
+  };
+
+  const handleDepManualDownload = (parentSlug: string, deps: PendingModDependency[]) => {
+    const marked: PendingModDependency[] = deps.map((dep) => ({ ...dep, status: "manual" }));
+    patchTrackedModPendingDeps(parentSlug, marked);
+    for (const dep of marked) {
+      const targetUrl =
+        dep.download_url && dep.download_url.startsWith("https://")
+          ? dep.download_url
+          : `https://modrinth.com/mod/${encodeURIComponent(dep.slug)}/versions`;
+      api.openExternalUrl(targetUrl);
+    }
+    setDepModalTarget((prev) =>
+      prev && prev.parentSlug === parentSlug ? { ...prev, deps: marked } : prev
+    );
+    setDepNotice(
+      `Membuka link download manual untuk ${marked.length} dependency. File .jar di folder Downloads akan dipindahkan otomatis ke mods/ instance begitu selesai diunduh.`
+    );
+  };
+
+  const handleDepSkip = (parentSlug: string, deps: PendingModDependency[]) => {
+    const marked: PendingModDependency[] = deps.map((dep) => ({ ...dep, status: "skipped" }));
+    patchTrackedModPendingDeps(parentSlug, marked);
+    setDepModalTarget(null);
+    setDepNotice(
+      `Dependency dilewati untuk sementara. Kamu bisa membukanya lagi lewat tombol "Dep" di kartu mod tersebut.`
+    );
+  };
+
+  const openDependencyModalForMod = (modItem: ModToggleItem) => {
+    const pending = modItem.pending_dependencies ?? [];
+    if (pending.length === 0) return;
+    setDepModalTarget({
+      parentSlug: modItem.slug,
+      parentName: modItem.name,
+      deps: pending,
+    });
+  };
+
   const toggleDefaultMod = (slug: string) => {
     const updated = instance.default_mods.map((m) =>
       m.slug === slug ? { ...m, enabled: !m.enabled } : m
@@ -570,7 +925,7 @@ export function ModsView({
     iconSessionCache.get(modItem.slug.toLowerCase()) ||
     null;
 
-  const addExtraMod = (
+  const addExtraMod = async (
     hit: Pick<ModrinthSearchItem, "slug" | "title" | "description" | "icon_url" | "category">,
     chosenVersion?: ModrinthVersionItem | null
   ) => {
@@ -585,10 +940,46 @@ export function ModsView({
       version_id: chosenVersion ? chosenVersion.id : null,
       version_number: chosenVersion ? chosenVersion.version_number : null,
       filename: chosenVersion?.filename ?? null,
+      pending_dependencies: [],
     };
+    const nextExtra = [...latestExtraModsRef.current, item];
+    latestExtraModsRef.current = nextExtra;
     onUpdateInstance(instance.id, {
-      extra_modrinth_mods: [...instance.extra_modrinth_mods, item],
+      extra_modrinth_mods: nextExtra,
     });
+
+    if (!isOnline) return;
+    try {
+      const deps = await api.resolveModDependencies(hit.slug, instance.minecraft_version);
+      const trackedSlugs = new Set([
+        ...latestDefaultModsRef.current.map((m) => m.slug.toLowerCase()),
+        ...latestExtraModsRef.current.map((m) => m.slug.toLowerCase()),
+      ]);
+      const installedNow = latestInstalledFilesRef.current;
+
+      const missingDeps = deps.filter((dep) => {
+        if (trackedSlugs.has(dep.slug.toLowerCase())) return false;
+        const alreadyOnDisk = findInstalledJarForMod(installedNow, {
+          slug: dep.slug,
+          name: dep.title,
+          description: dep.description,
+          category: "Dependency",
+          enabled: true,
+          filename: dep.filename ?? null,
+        });
+        return !alreadyOnDisk;
+      });
+
+      if (missingDeps.length > 0) {
+        setDepModalTarget({
+          parentSlug: hit.slug,
+          parentName: hit.title,
+          deps: missingDeps.map((d) => resolvedDepToPending(d, "skipped")),
+        });
+      }
+    } catch {
+      // Dependency lookup is best-effort.
+    }
   };
 
   const toggleExtraMod = (slug: string) => {
@@ -830,16 +1221,31 @@ export function ModsView({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => checkCompatibility(true)}
-          disabled={compatLoading || !isOnline}
-          title={isOnline ? undefined : "Butuh internet untuk cek kompatibilitas Modrinth"}
-          className="px-3 py-1.5 text-xs bg-[#26262c] hover:bg-[#32323a] border border-[#3f3f48] text-stone-100 inline-flex items-center gap-1.5 disabled:opacity-40"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${compatLoading ? "animate-spin" : ""}`} />
-          <span>Cek Versi MC {instance.minecraft_version}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={checkModUpdates}
+            disabled={checkingUpdates || !isOnline || instance.loader_mode === "Vanilla"}
+            title={
+              isOnline ? "Periksa apakah ada update mod terbaru di Modrinth" : "Butuh internet"
+            }
+            className="px-3 py-1.5 text-xs bg-[#1e2d1d] hover:bg-[#273d25] border border-[#46a832]/60 text-emerald-200 inline-flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <ArrowUpCircle className={`w-3.5 h-3.5 ${checkingUpdates ? "animate-spin" : ""}`} />
+            <span>{checkingUpdates ? "Mengecek..." : "Cek Update Mod"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => checkCompatibility(true)}
+            disabled={compatLoading || !isOnline}
+            title={isOnline ? undefined : "Butuh internet untuk cek kompatibilitas Modrinth"}
+            className="px-3 py-1.5 text-xs bg-[#26262c] hover:bg-[#32323a] border border-[#3f3f48] text-stone-100 inline-flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${compatLoading ? "animate-spin" : ""}`} />
+            <span>Cek Versi MC {instance.minecraft_version}</span>
+          </button>
+        </div>
       </div>
 
       {!isOnline && (
@@ -894,23 +1300,99 @@ export function ModsView({
           })}
         </div>
 
-        {subTab === "recommended" && (
-          <div className="flex flex-wrap items-center gap-2">
+        {subTab === "recommended" && (() => {
+          const updatableSlugs = allTrackedMods
+            .filter((m) => updateMap[m.slug]?.has_update)
+            .map((m) => m.slug);
+          const rollbackableSlugs = allTrackedMods
+            .filter((m) => m.previous_filename || m.previous_version_id)
+            .map((m) => m.slug);
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              {updatableSlugs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={updatingTarget !== null}
+                  onClick={() => applyModUpdates(updatableSlugs)}
+                  className="mc-small-green-btn px-2.5 py-1 text-xs text-white inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  <span>
+                    {updatingTarget === "__all__"
+                      ? "Mengupdate..."
+                      : `Update Semua (${updatableSlugs.length})`}
+                  </span>
+                </button>
+              )}
+              {rollbackableSlugs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={rollingBackTarget !== null}
+                  onClick={() => rollbackMods(rollbackableSlugs)}
+                  className="px-2.5 py-1 text-xs bg-amber-950/70 hover:bg-amber-900/70 border border-amber-600/60 text-amber-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {rollingBackTarget === "__all__"
+                      ? "Mengembalikan..."
+                      : `Rollback Semua (${rollbackableSlugs.length})`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={enableAllRecommended}
+                className="text-xs text-emerald-400 hover:text-emerald-300 px-2 py-1"
+              >
+                Aktifkan Semua Default
+              </button>
+              <LayoutModeToggle
+                value={recommendedLayout}
+                onChange={setRecommendedLayout}
+                title="Ubah tampilan Default & Mod Tambahan"
+              />
+            </div>
+          );
+        })()}
+      </div>
+
+      {updateStatusMsg && (
+        <div className="bg-[#1b2220] border border-[#3a5242] px-4 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2">
+          <span>{updateStatusMsg}</span>
+          <button
+            type="button"
+            onClick={() => setUpdateStatusMsg(null)}
+            className="text-stone-400 hover:text-white text-xs"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {depNotice && (
+        <div className="bg-sky-950/60 border border-sky-700/70 px-4 py-2 text-xs text-sky-100 flex items-center justify-between gap-2">
+          <span>{depNotice}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {hasManualPendingDeps && (
+              <button
+                type="button"
+                onClick={() => scanDownloadsForManualDeps(true)}
+                disabled={checkingDownloads}
+                className="px-2 py-0.5 bg-sky-900/70 hover:bg-sky-800 border border-sky-600/70 text-[11px] text-sky-100 disabled:opacity-50"
+              >
+                {checkingDownloads ? "Mengecek..." : "Cek Downloads"}
+              </button>
+            )}
             <button
               type="button"
-              onClick={enableAllRecommended}
-              className="text-xs text-emerald-400 hover:text-emerald-300 px-2 py-1"
+              onClick={() => setDepNotice(null)}
+              className="text-sky-300 hover:text-white text-xs"
             >
-              Aktifkan Semua Default
+              ✕
             </button>
-            <LayoutModeToggle
-              value={recommendedLayout}
-              onChange={setRecommendedLayout}
-              title="Ubah tampilan Default & Mod Tambahan"
-            />
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Sub-Tab 1: Default Recommended Mods + User Added Modrinth Mods */}
       {subTab === "recommended" && (
@@ -924,6 +1406,7 @@ export function ModsView({
           >
             {instance.default_mods.map((modItem) => {
               const compat = compatMap[modItem.slug];
+              const upd = updateMap[modItem.slug];
               const localFile = findInstalledJarForMod(installedFiles, modItem, compat);
               return (
                 <TrackedModCard
@@ -936,9 +1419,16 @@ export function ModsView({
                   compat={compat}
                   compatLoading={compatLoading}
                   installedFile={localFile}
+                  updateInfo={upd}
+                  updating={updatingTarget === modItem.slug}
+                  rollingBack={rollingBackTarget === modItem.slug}
+                  actionBusy={updatingTarget !== null || rollingBackTarget !== null}
                   isOnline={isOnline}
                   onToggle={() => toggleDefaultMod(modItem.slug)}
                   onChangeVersion={() => openChangeVersionModal("default", modItem)}
+                  onUpdate={() => applyModUpdates([modItem.slug])}
+                  onRollback={() => rollbackMods([modItem.slug])}
+                  onOpenDeps={() => openDependencyModalForMod(modItem)}
                 />
               );
             })}
@@ -961,6 +1451,7 @@ export function ModsView({
               >
                 {instance.extra_modrinth_mods.map((modItem) => {
                   const compat = compatMap[modItem.slug];
+                  const upd = updateMap[modItem.slug];
                   const localFile = findInstalledJarForMod(installedFiles, modItem, compat);
                   return (
                     <TrackedModCard
@@ -973,9 +1464,16 @@ export function ModsView({
                       compat={compat}
                       compatLoading={compatLoading}
                       installedFile={localFile}
+                      updateInfo={upd}
+                      updating={updatingTarget === modItem.slug}
+                      rollingBack={rollingBackTarget === modItem.slug}
+                      actionBusy={updatingTarget !== null || rollingBackTarget !== null}
                       isOnline={isOnline}
                       onToggle={() => toggleExtraMod(modItem.slug)}
                       onChangeVersion={() => openChangeVersionModal("extra", modItem)}
+                      onUpdate={() => applyModUpdates([modItem.slug])}
+                      onRollback={() => rollbackMods([modItem.slug])}
+                      onOpenDeps={() => openDependencyModalForMod(modItem)}
                       onRemove={() => removeExtraMod(modItem.slug)}
                     />
                   );
@@ -1350,6 +1848,16 @@ export function ModsView({
                         {file.version ?? "lokal"}
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
+                        {tracked?.slug && (
+                          <button
+                            type="button"
+                            onClick={() => openModrinthPage(tracked.slug)}
+                            className="p-1 text-stone-400 hover:text-emerald-300"
+                            title="Buka halaman mod di Modrinth"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => deleteDiskFile(file.filename)}
@@ -1439,6 +1947,16 @@ export function ModsView({
                         {tracked?.slug ?? file.mod_id ?? "lokal"}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {tracked?.slug && (
+                          <button
+                            type="button"
+                            onClick={() => openModrinthPage(tracked.slug)}
+                            className="p-1.5 text-stone-400 hover:text-emerald-300"
+                            title="Buka halaman mod di Modrinth"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => deleteDiskFile(file.filename)}
@@ -1473,6 +1991,35 @@ export function ModsView({
           isOnline={isOnline}
           onConfirm={handleConfirmVersionPick}
           onClose={() => setVersionPicker(null)}
+        />
+      )}
+
+      {/* Required Dependency Choice Modal */}
+      {depModalTarget && (
+        <DependencyChoiceModal
+          target={depModalTarget}
+          downloadsDir={downloadsDir}
+          checkingDownloads={checkingDownloads}
+          onAutoDownload={() => handleDepAutoDownload(depModalTarget.parentSlug, depModalTarget.deps)}
+          onManualDownload={() =>
+            handleDepManualDownload(depModalTarget.parentSlug, depModalTarget.deps)
+          }
+          onSkip={() => handleDepSkip(depModalTarget.parentSlug, depModalTarget.deps)}
+          onCheckDownloads={() => scanDownloadsForManualDeps(true, depModalTarget.parentSlug)}
+          onOpenDownloadsFolder={() => api.openDownloadsFolder()}
+          onOpenSingleManual={(dep) => {
+            const url =
+              dep.download_url && dep.download_url.startsWith("https://")
+                ? dep.download_url
+                : `https://modrinth.com/mod/${encodeURIComponent(dep.slug)}/versions`;
+            const nextDeps = depModalTarget.deps.map((d) =>
+              d.slug === dep.slug ? { ...d, status: "manual" as const } : d
+            );
+            patchTrackedModPendingDeps(depModalTarget.parentSlug, nextDeps);
+            setDepModalTarget((prev) => (prev ? { ...prev, deps: nextDeps } : prev));
+            api.openExternalUrl(url);
+          }}
+          onClose={() => setDepModalTarget(null)}
         />
       )}
     </div>
@@ -1599,9 +2146,16 @@ function TrackedModCard({
   compat,
   compatLoading,
   installedFile,
+  updateInfo,
+  updating,
+  rollingBack,
+  actionBusy,
   isOnline,
   onToggle,
   onChangeVersion,
+  onUpdate,
+  onRollback,
+  onOpenDeps,
   onRemove,
 }: {
   modItem: ModToggleItem;
@@ -1612,15 +2166,30 @@ function TrackedModCard({
   compat?: ModCompatInfo;
   compatLoading: boolean;
   installedFile: InstalledModFile | null;
+  updateInfo?: ModUpdateInfo;
+  updating: boolean;
+  rollingBack: boolean;
+  actionBusy: boolean;
   isOnline: boolean;
   onToggle: () => void;
   onChangeVersion: () => void;
+  onUpdate: () => void;
+  onRollback: () => void;
+  onOpenDeps: () => void;
   onRemove?: () => void;
 }) {
   const isPinned = Boolean(modItem.version_id);
   const isDependency = modItem.category === "Dependency";
+  const canRollback = Boolean(modItem.previous_filename || modItem.previous_version_id);
+  const pendingDeps = modItem.pending_dependencies ?? [];
+  const hasManualWait = pendingDeps.some((d) => d.status === "manual");
+  const isOkStatus = Boolean(compat?.compatible || (updateInfo && !updateInfo.has_update));
   const resolvedVersion =
-    modItem.version_number ?? installedFile?.version ?? compat?.version_number ?? null;
+    updateInfo?.current_version_number ??
+    modItem.version_number ??
+    installedFile?.version ??
+    compat?.version_number ??
+    null;
 
   const borderClass =
     variant === "extra"
@@ -1653,9 +2222,9 @@ function TrackedModCard({
               <div className="text-xs text-white font-medium truncate leading-snug">
                 {modItem.name}
               </div>
-              {compat?.compatible && (
+              {isOkStatus && (
                 <span
-                  title={`Kompatibel dengan MC ${mcVersion}`}
+                  title="Kompatibel / versi terbaru"
                   className="text-emerald-400 inline-flex items-center shrink-0"
                 >
                   <CheckCircle2 className="w-3 h-3" />
@@ -1684,7 +2253,7 @@ function TrackedModCard({
           </div>
         </div>
 
-        <div className="mt-auto flex items-center justify-between gap-1.5 pt-2 border-t border-[#2a2a30]">
+        <div className="mt-auto flex items-center justify-between gap-1 pt-2 border-t border-[#2a2a30]">
           <span
             className="text-[10px] font-mono text-stone-400 truncate min-w-0"
             title={resolvedVersion ?? modItem.slug}
@@ -1692,6 +2261,55 @@ function TrackedModCard({
             {resolvedVersion ?? "—"}
           </span>
           <div className="flex items-center gap-1 shrink-0">
+            {pendingDeps.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenDeps}
+                className={`px-1.5 py-0.5 text-[9.5px] border inline-flex items-center gap-0.5 ${
+                  hasManualWait
+                    ? "bg-amber-950/70 hover:bg-amber-900/70 border-amber-500/70 text-amber-200"
+                    : "bg-sky-950/70 hover:bg-sky-900/70 border-sky-600/70 text-sky-300"
+                }`}
+                title={
+                  hasManualWait
+                    ? "Menunggu dependency manual di folder Downloads — klik untuk kelola"
+                    : `Mod ini membutuhkan ${pendingDeps.length} dependency — klik untuk download`
+                }
+              >
+                <span>Dep ({pendingDeps.length})</span>
+              </button>
+            )}
+            {updateInfo?.has_update && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={onUpdate}
+                className="px-1.5 py-0.5 text-[10px] bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/70 text-amber-200 inline-flex items-center gap-0.5 disabled:opacity-50"
+                title={`Update → ${updateInfo.latest_version_number}`}
+              >
+                <ArrowUpCircle className="w-3 h-3" />
+                <span>{updating ? "..." : "Upd"}</span>
+              </button>
+            )}
+            {canRollback && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={onRollback}
+                className="p-1 text-[10px] bg-amber-950/70 hover:bg-amber-900/70 border border-amber-600/60 text-amber-200 inline-flex items-center disabled:opacity-50"
+                title={`Rollback${modItem.previous_version_number ? ` (${modItem.previous_version_number})` : ""}`}
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openModrinthPage(modItem.slug)}
+              className="p-1 text-stone-400 hover:text-emerald-300 transition-colors"
+              title="Buka halaman mod di Modrinth"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               data-sfx="tab"
@@ -1710,7 +2328,7 @@ function TrackedModCard({
                   : "bg-[#17171d] hover:bg-[#252530] border-[#393947] hover:border-orange-500/70 text-stone-300 hover:text-white"
               }`}
             >
-              <Tag className="w-3.5 h-3.5" />
+              <Tag className="w-3 h-3" />
             </button>
             {onRemove && (
               <button
@@ -1815,22 +2433,89 @@ function TrackedModCard({
         {modItem.description || modItem.slug}
       </p>
 
+      {(updateInfo?.has_update || canRollback || pendingDeps.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {pendingDeps.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenDeps}
+              className={`px-2 py-1 text-[10.5px] border inline-flex items-center gap-1 ${
+                hasManualWait
+                  ? "bg-amber-950/70 hover:bg-amber-900/70 border-amber-500/70 text-amber-200"
+                  : "bg-sky-950/70 hover:bg-sky-900/70 border-sky-600/70 text-sky-300"
+              }`}
+            >
+              <Download className="w-3 h-3 shrink-0" />
+              <span>
+                {hasManualWait
+                  ? `Cek Dep Downloads (${pendingDeps.length})`
+                  : `Butuh Dependency (${pendingDeps.length})`}
+              </span>
+            </button>
+          )}
+          {updateInfo?.has_update && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={onUpdate}
+              className="px-2 py-1 text-[10.5px] mc-small-green-btn text-white inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <ArrowUpCircle className="w-3 h-3 shrink-0" />
+              <span>
+                {updating ? "Updating..." : `Update → ${updateInfo.latest_version_number}`}
+              </span>
+            </button>
+          )}
+          {canRollback && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={onRollback}
+              className="px-2 py-1 text-[10.5px] bg-amber-950/70 hover:bg-amber-900/70 border border-amber-600/60 text-amber-200 inline-flex items-center gap-1 disabled:opacity-50 max-w-full"
+              title={`Rollback ke versi ${modItem.previous_version_number ?? "sebelumnya"}`}
+            >
+              <RotateCcw className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {rollingBack
+                  ? "Rolling back..."
+                  : `Rollback${
+                      modItem.previous_version_number
+                        ? ` (${modItem.previous_version_number})`
+                        : ""
+                    }`}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="mt-auto pt-2.5 border-t border-[#2a2a30] flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          data-sfx="tab"
-          disabled={!isOnline}
-          onClick={onChangeVersion}
-          title={
-            isOnline
-              ? "Ubah versi mod ini dari Modrinth"
-              : "Butuh koneksi internet untuk memilih versi mod"
-          }
-          className="px-2 py-1 text-[10.5px] bg-[#17171d] hover:bg-[#252530] border border-[#393947] hover:border-orange-500/70 text-stone-200 hover:text-white inline-flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <Tag className="w-3 h-3 text-orange-400" />
-          <span>Ubah Versi</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-sfx="tab"
+            disabled={!isOnline}
+            onClick={onChangeVersion}
+            title={
+              isOnline
+                ? "Ubah versi mod ini dari Modrinth"
+                : "Butuh koneksi internet untuk memilih versi mod"
+            }
+            className="px-2 py-1 text-[10.5px] bg-[#17171d] hover:bg-[#252530] border border-[#393947] hover:border-orange-500/70 text-stone-200 hover:text-white inline-flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Tag className="w-3 h-3 text-orange-400" />
+            <span>Ubah Versi</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openModrinthPage(modItem.slug)}
+            title="Buka halaman mod di Modrinth"
+            className="px-2 py-1 text-[10.5px] bg-[#17171d] hover:bg-[#252530] border border-[#393947] hover:border-emerald-500/70 text-stone-300 hover:text-emerald-300 inline-flex items-center gap-1 transition-colors"
+          >
+            <ExternalLink className="w-3 h-3" />
+            <span>Web</span>
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {onRemove && (
@@ -1899,6 +2584,14 @@ function ModrinthResultCard({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={() => openModrinthPage(hit.slug)}
+              title="Buka halaman mod di Modrinth"
+              className="p-1 text-stone-400 hover:text-emerald-300 transition-colors"
+            >
+              <ExternalLink className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
               data-sfx="tab"
               disabled={!isOnline}
               onClick={onPickVersion}
@@ -1958,7 +2651,15 @@ function ModrinthResultCard({
       </div>
       <p className="text-xs text-stone-300/90 leading-relaxed line-clamp-3">{hit.description}</p>
       <div className="mt-auto pt-2.5 border-t border-[#2a2a30] flex items-center justify-between gap-2">
-        <span className="text-[10px] text-stone-500 font-mono truncate">{hit.slug}</span>
+        <button
+          type="button"
+          onClick={() => openModrinthPage(hit.slug)}
+          title="Buka halaman mod di Modrinth"
+          className="px-2 py-1 text-[10.5px] bg-[#17171d] hover:bg-[#252530] border border-[#393947] hover:border-emerald-500/70 text-stone-300 hover:text-emerald-300 inline-flex items-center gap-1 transition-colors shrink-0"
+        >
+          <ExternalLink className="w-3 h-3" />
+          <span>Web</span>
+        </button>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -2109,14 +2810,25 @@ function ModVersionPickerModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup modal versi"
-            className="w-8 h-8 bg-[#222229] hover:bg-[#30303a] border border-[#3d3d4a] text-stone-300 hover:text-white flex items-center justify-center shrink-0 transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openModrinthPage(target.slug)}
+              className="px-2.5 py-1.5 text-[11px] bg-[#222229] hover:bg-[#2e2e3a] border border-[#3d3d4a] hover:border-emerald-500/70 text-stone-200 hover:text-emerald-300 inline-flex items-center gap-1 transition-colors"
+              title="Buka halaman mod di Modrinth"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Buka Web</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup modal versi"
+              className="w-8 h-8 bg-[#222229] hover:bg-[#30303a] border border-[#3d3d4a] text-stone-300 hover:text-white flex items-center justify-center shrink-0 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Filter Toolbar */}
@@ -2292,6 +3004,182 @@ function ModVersionPickerModal({
               );
             })
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DependencyChoiceModal({
+  target,
+  downloadsDir,
+  checkingDownloads,
+  onAutoDownload,
+  onManualDownload,
+  onSkip,
+  onCheckDownloads,
+  onOpenDownloadsFolder,
+  onOpenSingleManual,
+  onClose,
+}: {
+  target: DependencyModalTarget;
+  downloadsDir: string | null;
+  checkingDownloads: boolean;
+  onAutoDownload: () => void;
+  onManualDownload: () => void;
+  onSkip: () => void;
+  onCheckDownloads: () => void;
+  onOpenDownloadsFolder: () => void;
+  onOpenSingleManual: (dep: PendingModDependency) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const hasManual = target.deps.some((d) => d.status === "manual");
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-xl max-h-[84vh] bg-[#18181d] border-2 border-sky-700/70 shadow-[0_24px_60px_rgba(0,0,0,0.85)] flex flex-col">
+        {/* Header */}
+        <div className="px-4 py-3.5 bg-[#141418] border-b border-[#2e2e38] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm text-white font-medium truncate">
+              Dependency Wajib untuk {target.parentName}
+            </div>
+            <div className="text-[11px] text-stone-400 mt-0.5">
+              Ditemukan {target.deps.length} dependency yang belum terpasang. Pilih cara
+              mengunduhnya:
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup modal dependency"
+            className="w-8 h-8 bg-[#222229] hover:bg-[#30303a] border border-[#3d3d4a] text-stone-300 hover:text-white flex items-center justify-center shrink-0 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Dependency List */}
+        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
+          {target.deps.map((dep) => (
+            <div
+              key={dep.slug}
+              className="p-3 bg-[#141419] border border-[#2f2f3b] border-l-[3px] border-l-sky-500 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <ModIconThumb
+                  iconUrl={dep.icon_url}
+                  name={dep.name}
+                  fallback="package"
+                  sizeClass="w-10 h-10"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-white font-medium truncate">{dep.name}</span>
+                    {renderModCategoryBadge("Dependency", true)}
+                    {dep.status === "manual" && (
+                      <span className="text-[9.5px] px-1.5 py-0.5 bg-amber-950/70 border border-amber-600/60 text-amber-200">
+                        Menunggu di Downloads
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-stone-400 font-mono truncate mt-0.5">
+                    {dep.version_number ?? dep.slug}
+                    {dep.filename ? ` • ${dep.filename}` : ""}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenSingleManual(dep)}
+                  className="px-2 py-1 text-[10.5px] bg-[#22222c] hover:bg-amber-950/70 border border-[#3d3d4a] hover:border-amber-500/70 text-stone-200 hover:text-amber-200 inline-flex items-center gap-1"
+                  title="Buka link download langsung ke browser (simpan ke Downloads)"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Unduh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openModrinthPage(dep.slug)}
+                  className="p-1.5 bg-[#22222c] hover:bg-[#2d2d3a] border border-[#3d3d4a] hover:border-emerald-500/70 text-stone-300 hover:text-emerald-300"
+                  title="Buka halaman mod di Modrinth"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {hasManual && (
+            <div className="bg-amber-950/40 border border-amber-700/60 p-3 text-[11px] text-amber-100 space-y-2">
+              <div>
+                Launcher sedang memantau folder{" "}
+                <code className="text-amber-200">{downloadsDir ?? "Downloads"}</code>. Begitu file{" "}
+                <code>.jar</code> selesai diunduh, launcher otomatis memindahkannya ke folder{" "}
+                <code>mods/</code> instance ini.
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkingDownloads}
+                  onClick={onCheckDownloads}
+                  className="px-2.5 py-1 bg-amber-900/70 hover:bg-amber-800/80 border border-amber-500/70 text-amber-100 inline-flex items-center gap-1 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingDownloads ? "animate-spin" : ""}`} />
+                  <span>{checkingDownloads ? "Mengecek..." : "Cek Downloads Sekarang"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenDownloadsFolder}
+                  className="px-2.5 py-1 bg-[#222229] hover:bg-[#30303a] border border-[#3d3d4a] text-stone-200 inline-flex items-center gap-1"
+                >
+                  <FolderOpen className="w-3 h-3" />
+                  <span>Buka Folder Downloads</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div className="px-4 py-3 bg-[#141418] border-t border-[#2e2e38] flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onSkip}
+            className="px-3 py-1.5 text-xs bg-[#24242c] hover:bg-[#32323c] border border-[#3e3e4a] text-stone-200"
+          >
+            Tidak
+          </button>
+          <button
+            type="button"
+            onClick={onManualDownload}
+            className="px-3 py-1.5 text-xs bg-amber-950/80 hover:bg-amber-900/80 border border-amber-600/70 text-amber-100 inline-flex items-center gap-1.5"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Download Manual</span>
+          </button>
+          <button
+            type="button"
+            onClick={onAutoDownload}
+            className="mc-small-green-btn px-3.5 py-1.5 text-xs text-white inline-flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download Otomatis</span>
+          </button>
         </div>
       </div>
     </div>
