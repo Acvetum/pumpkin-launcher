@@ -1,5 +1,6 @@
 //! Fabric Meta loader lookup, Modrinth search/compatibility checks, and local mods folder management.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,8 +35,24 @@ pub struct ModrinthSearchItem {
 pub struct ModCompatInfo {
     pub slug: String,
     pub compatible: bool,
+    pub version_id: Option<String>,
     pub version_number: Option<String>,
     pub filename: Option<String>,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModrinthVersionItem {
+    pub id: String,
+    pub name: String,
+    pub version_number: String,
+    pub version_type: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub date_published: String,
+    pub downloads: u64,
+    pub filename: Option<String>,
+    pub file_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,15 +102,40 @@ struct ModrinthSearchHitRaw {
 }
 
 #[derive(Debug, Deserialize)]
+struct ModrinthProjectSummaryRaw {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    slug: String,
+    icon_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ModrinthVersionRaw {
+    id: String,
+    #[serde(default)]
+    name: String,
     version_number: String,
+    #[serde(default)]
+    version_type: String,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    loaders: Vec<String>,
+    #[serde(default)]
+    date_published: String,
+    #[serde(default)]
+    downloads: u64,
     files: Vec<ModrinthFileRaw>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ModrinthFileRaw {
     filename: String,
+    #[serde(default)]
     primary: bool,
+    #[serde(default)]
+    size: u64,
 }
 
 fn http_client() -> anyhow::Result<Client> {
@@ -187,7 +229,103 @@ pub async fn search_modrinth_mods(
         .collect())
 }
 
-/// Concurrently checks whether each Modrinth slug has a release matching `mc_version` + `loader`.
+/// Batch-fetches Modrinth project icon URLs for multiple slugs in a single API call.
+async fn fetch_modrinth_project_icons(client: &Client, slugs: &[String]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if slugs.is_empty() {
+        return map;
+    }
+    let Ok(ids_json) = serde_json::to_string(slugs) else {
+        return map;
+    };
+    let Ok(resp) = client
+        .get(format!("{MODRINTH_API_BASE}/projects"))
+        .query(&[("ids", ids_json.as_str())])
+        .send()
+        .await
+    else {
+        return map;
+    };
+    if !resp.status().is_success() {
+        return map;
+    }
+    let Ok(projects) = resp.json::<Vec<ModrinthProjectSummaryRaw>>().await else {
+        return map;
+    };
+    for p in projects {
+        if let Some(icon) = p.icon_url.filter(|u| !u.trim().is_empty()) {
+            if !p.slug.is_empty() {
+                map.insert(p.slug.to_ascii_lowercase(), icon.clone());
+            }
+            if !p.id.is_empty() {
+                map.insert(p.id.to_ascii_lowercase(), icon);
+            }
+        }
+    }
+    map
+}
+
+/// Fetches available Modrinth versions for a given project slug & loader (optionally filtered by MC version).
+pub async fn fetch_modrinth_versions(
+    slug: &str,
+    mc_version: &str,
+    loader: &str,
+    filter_mc_version: bool,
+) -> anyhow::Result<Vec<ModrinthVersionItem>> {
+    let clean_slug = slug.trim();
+    if clean_slug.is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaders_json = format!("[\"{loader}\"]");
+    let mc = mc_version.trim();
+    let versions_json = format!("[\"{mc}\"]");
+
+    let url = format!("{MODRINTH_API_BASE}/project/{clean_slug}/version");
+    let mut req = http_client()?.get(&url).query(&[("loaders", loaders_json.as_str())]);
+    if filter_mc_version && !mc.is_empty() {
+        req = req.query(&[("game_versions", versions_json.as_str())]);
+    }
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Modrinth versions HTTP {}", resp.status());
+    }
+
+    let raw: Vec<ModrinthVersionRaw> = resp.json().await?;
+    Ok(raw
+        .into_iter()
+        .take(80)
+        .map(|v| {
+            let primary = v
+                .files
+                .iter()
+                .find(|f| f.primary)
+                .or_else(|| v.files.first());
+            ModrinthVersionItem {
+                id: v.id,
+                name: if v.name.trim().is_empty() {
+                    v.version_number.clone()
+                } else {
+                    v.name
+                },
+                version_number: v.version_number,
+                version_type: if v.version_type.trim().is_empty() {
+                    "release".to_string()
+                } else {
+                    v.version_type
+                },
+                game_versions: v.game_versions,
+                loaders: v.loaders,
+                date_published: v.date_published,
+                downloads: v.downloads,
+                filename: primary.map(|f| f.filename.clone()),
+                file_size: primary.map(|f| f.size).unwrap_or(0),
+            }
+        })
+        .collect())
+}
+
+/// Concurrently checks whether each Modrinth slug has a release matching `mc_version` + `loader`,
+/// and batch-resolves project icons so every default & extra mod displays its official Modrinth icon.
 pub async fn check_modrinth_compat(
     slugs: &[String],
     mc_version: &str,
@@ -197,6 +335,12 @@ pub async fn check_modrinth_compat(
     let sem = Arc::new(Semaphore::new(6));
     let loaders_json = format!("[\"{loader}\"]");
     let versions_json = format!("[\"{}\"]", mc_version.trim());
+
+    let icons_client = Arc::clone(&client);
+    let icons_slugs = slugs.to_vec();
+    let icons_handle = tokio::spawn(async move {
+        fetch_modrinth_project_icons(&icons_client, &icons_slugs).await
+    });
 
     let mut handles = Vec::with_capacity(slugs.len());
     for slug in slugs.iter().cloned() {
@@ -230,30 +374,38 @@ pub async fn check_modrinth_compat(
                         return ModCompatInfo {
                             slug,
                             compatible: true,
+                            version_id: Some(first.id),
                             version_number: Some(first.version_number),
                             filename,
+                            icon_url: None,
                         };
                     }
                     ModCompatInfo {
                         slug,
                         compatible: false,
+                        version_id: None,
                         version_number: None,
                         filename: None,
+                        icon_url: None,
                     }
                 }
                 _ => ModCompatInfo {
                     slug,
                     compatible: false,
+                    version_id: None,
                     version_number: None,
                     filename: None,
+                    icon_url: None,
                 },
             }
         }));
     }
 
+    let icons_map = icons_handle.await.unwrap_or_default();
     let mut out = Vec::with_capacity(handles.len());
     for h in handles {
-        if let Ok(info) = h.await {
+        if let Ok(mut info) = h.await {
+            info.icon_url = icons_map.get(&info.slug.to_ascii_lowercase()).cloned();
             out.push(info);
         }
     }
@@ -330,6 +482,39 @@ pub fn delete_installed_mod(mods_dir: &Path, filename: &str) -> anyhow::Result<(
     Ok(())
 }
 
+/// Surgically removes exact stale `.jar` / `.jar.disabled` files belonging to a specific Modrinth
+/// project when switching a mod's pinned version, without touching unrelated mods.
+pub fn cleanup_mod_files(
+    mods_dir: &Path,
+    stale_filenames: &[String],
+    keep_filename: Option<&str>,
+) -> anyhow::Result<usize> {
+    if !mods_dir.exists() {
+        return Ok(0);
+    }
+    let keep_lower = keep_filename
+        .map(|s| s.trim().strip_suffix(".disabled").unwrap_or(s.trim()).to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut removed = 0usize;
+    for raw in stale_filenames {
+        let base = raw.trim().strip_suffix(".disabled").unwrap_or(raw.trim());
+        if base.is_empty() || validate_safe_filename(base).is_err() {
+            continue;
+        }
+        if keep_lower.as_deref() == Some(base.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        for candidate in [base.to_string(), format!("{base}.disabled")] {
+            let path = mods_dir.join(&candidate);
+            if path.is_file() && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// Disables any `.jar` on disk matching disabled default mod slugs (or re-enables `.jar.disabled`).
 pub fn sync_mod_toggles_on_disk(
     mods_dir: &Path,
@@ -384,4 +569,40 @@ fn validate_safe_filename(filename: &str) -> anyhow::Result<()> {
         anyhow::bail!("Nama file tidak valid");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_mod_files_removes_only_exact_stale_versions() {
+        let dir = std::env::temp_dir().join(format!(
+            "pumpkin_mods_cleanup_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(dir.join("sodium-fabric-0.6.13.jar"), b"old").unwrap();
+        std::fs::write(dir.join("sodium-fabric-0.6.10.jar"), b"target").unwrap();
+        std::fs::write(dir.join("sodium-extra-0.6.0.jar"), b"unrelated").unwrap();
+
+        let removed = cleanup_mod_files(
+            &dir,
+            &[
+                "sodium-fabric-0.6.13.jar".into(),
+                "sodium-fabric-0.6.10.jar".into(),
+            ],
+            Some("sodium-fabric-0.6.10.jar"),
+        )
+        .unwrap();
+
+        assert_eq!(removed, 1);
+        assert!(!dir.join("sodium-fabric-0.6.13.jar").exists());
+        assert!(dir.join("sodium-fabric-0.6.10.jar").exists());
+        assert!(dir.join("sodium-extra-0.6.0.jar").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

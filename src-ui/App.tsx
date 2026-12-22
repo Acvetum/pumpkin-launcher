@@ -1,4 +1,4 @@
-import { Coffee, ExternalLink, WifiOff, X } from "lucide-react";
+import { Coffee, ExternalLink, PanelLeftClose, PanelLeftOpen, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AccountOnboardingView } from "./components/AccountOnboardingView";
 import { AccountsView } from "./components/AccountsView";
@@ -71,6 +71,7 @@ export default function App() {
   const [modsInstanceId, setModsInstanceId] = useState<string | null>(null);
   const [installedInstanceIds, setInstalledInstanceIds] = useState<string[]>([]);
   const [checkingNet, setCheckingNet] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [donationDismissed, setDonationDismissed] = useState(false);
   const [updateModalDismissed, setUpdateModalDismissed] = useState(false);
   const [updatingLauncher, setUpdatingLauncher] = useState(false);
@@ -187,6 +188,34 @@ export default function App() {
       return next;
     });
   };
+
+  const handleChangeUiScale = (rawScale: number) => {
+    const clamped = Math.min(1.5, Math.max(0.75, Math.round(rawScale * 20) / 20));
+    setConfig((prev) => (prev ? { ...prev, ui_scale: clamped } : prev));
+    api
+      .setUiScale(clamped)
+      .then(setConfig)
+      .catch(() => {});
+  };
+
+  // Keep Ctrl+/Ctrl-/Ctrl+0 keyboard zoom synced with Settings UI Scaling
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+      if (ev.key === "=" || ev.key === "+") {
+        ev.preventDefault();
+        handleChangeUiScale((config?.ui_scale ?? 1.0) + 0.05);
+      } else if (ev.key === "-" || ev.key === "_") {
+        ev.preventDefault();
+        handleChangeUiScale((config?.ui_scale ?? 1.0) - 0.05);
+      } else if (ev.key === "0") {
+        ev.preventDefault();
+        handleChangeUiScale(1.0);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [config?.ui_scale]);
 
   const selectInstance = (id: string) => {
     setConfig((prev) => {
@@ -364,8 +393,21 @@ export default function App() {
   const activeEdition: Edition =
     sidebar === "rust" ? "Rust" : sidebar === "java" ? "Java" : lastEdition;
   const isEditionView = sidebar === "java" || sidebar === "rust";
+  const hasHeaderTabs = isEditionView || sidebar === "patch_notes";
   const editionInstances = sortInstances(getInstancesFor(config, activeEdition));
   const activeInstance = getActiveInstanceFor(config, activeEdition);
+  const headerTitle =
+    sidebar === "java"
+      ? `MINECRAFT: JAVA EDITION — ${activeInstance.name.toUpperCase()}`
+      : sidebar === "rust"
+      ? `MINECRAFT: RUST EDITION — ${activeInstance.name.toUpperCase()}`
+      : sidebar === "accounts"
+      ? `ACCOUNTS & DRESSING ROOM — ${config.accounts.length} PROFILES`
+      : sidebar === "community"
+      ? "PUMPKIN PROJECT COMMUNITY — DISCORD"
+      : sidebar === "patch_notes"
+      ? "UPDATES & LOGS — PUMPKIN LAUNCHER"
+      : "LAUNCHER SETTINGS";
   const showPumpkinMapTab =
     sidebar === "java" && isPumpkinCraftServerAddress(activeInstance.server_address);
   const effectiveEditionTab: EditionTab =
@@ -382,43 +424,76 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex bg-[#171719] text-stone-100 overflow-hidden">
-      {/* Official Minecraft Launcher Left Sidebar */}
-      <aside className="w-[244px] shrink-0 bg-[#141416] border-r border-[#0c0c0e] flex flex-col">
-        {/* Account Switcher Card (Opens Dressing Room Accounts Page) */}
-        <div className="p-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setSidebar("accounts");
-              setModsInstanceId(null);
-            }}
-            className={`w-full flex items-center gap-2.5 px-2.5 py-2 border transition-colors text-left ${
-              sidebar === "accounts"
-                ? "bg-[#262730] border-[#46a832]"
-                : "bg-[#1d1d20] hover:bg-[#2a2a30] border-[#313137]"
-            }`}
-          >
-            <img
-              src={avatarSrc}
-              alt={activeAccount.username}
-              className="w-8 h-8 pixelated shrink-0"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs text-white truncate">{activeAccount.username}</div>
-              <div className="text-[10px] text-stone-400 truncate mt-0.5">
-                {activeAccountKind}
+      {/* Official Minecraft Launcher Left Sidebar (Collapsible to Icon-Only Rail) */}
+      <aside
+        className={`${
+          sidebarCollapsed ? "w-[68px]" : "w-[244px]"
+        } relative z-20 shrink-0 bg-[#141416] border-r border-[#0c0c0e] flex flex-col transition-[width] duration-150`}
+      >
+        {/* Account Switcher Profile Card (Single Entry Point to Accounts / Dressing Room) */}
+        <div className={sidebarCollapsed ? "p-2.5 flex justify-center" : "p-2.5"}>
+          <div className="relative group/profile w-full flex justify-center">
+            <button
+              type="button"
+              data-sfx="tab"
+              onClick={() => {
+                setSidebar("accounts");
+                setModsInstanceId(null);
+              }}
+              aria-label={`Profil ${activeAccount.username} (Dressing Room)`}
+              className={`${
+                sidebarCollapsed
+                  ? "w-11 h-11 justify-center p-1"
+                  : "w-full gap-2.5 px-2.5 py-2 text-left"
+              } flex items-center border transition-colors ${
+                sidebar === "accounts"
+                  ? "bg-[#262730] border-[#46a832]"
+                  : "bg-[#1d1d20] hover:bg-[#2a2a30] border-[#313137]"
+              }`}
+            >
+              <img
+                src={avatarSrc}
+                alt={activeAccount.username}
+                className="w-8 h-8 pixelated shrink-0"
+              />
+              {!sidebarCollapsed && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs text-white truncate">{activeAccount.username}</div>
+                    <div className="text-[10px] text-stone-400 truncate mt-0.5">
+                      {activeAccountKind}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {config.accounts.length > 1 && (
+                      <span className="px-1 py-0.5 text-[9px] bg-[#141418] border border-[#3a3a45] text-stone-300">
+                        {config.accounts.length}
+                      </span>
+                    )}
+                    <span className="text-stone-400 text-xs">▾</span>
+                  </div>
+                </>
+              )}
+            </button>
+
+            {sidebarCollapsed && (
+              <div className="pointer-events-none opacity-0 -translate-x-1 group-hover/profile:opacity-100 group-hover/profile:translate-x-0 transition-all duration-150 absolute left-full top-1/2 -translate-y-1/2 ml-2.5 px-2.5 py-1.5 bg-[#121216]/95 border border-[#46a832]/80 text-[11px] text-white whitespace-nowrap shadow-[0_8px_22px_rgba(0,0,0,0.85)] z-50">
+                <div>{activeAccount.username}</div>
+                <div className="text-[9.5px] text-stone-400">
+                  {activeAccountKind} • Accounts ({config.accounts.length})
+                </div>
               </div>
-            </div>
-            <span className="text-stone-400 text-xs">▾</span>
-          </button>
+            )}
+          </div>
         </div>
 
-        {/* Navigation Links: Editions + Dedicated Accounts & Patch Notes Pages */}
+        {/* Navigation Links: Editions + Community + Updates & Logs */}
         <nav className="mt-2 flex-1 space-y-1">
           <SidebarNavButton
             icon="/assets/brand.png"
             eyebrow="MINECRAFT:"
             title="Java Edition"
+            collapsed={sidebarCollapsed}
             active={sidebar === "java"}
             accent="green"
             onClick={() => switchEdition("java")}
@@ -429,29 +504,20 @@ export default function App() {
             title="Rust Edition"
             badge="SOON"
             disabled
+            collapsed={sidebarCollapsed}
             tooltip="Rust Edition sedang dalam tahap maintenance / segera hadir"
             active={false}
             accent="orange"
             onClick={() => {}}
           />
-          <div className="my-2 mx-4 border-t border-[#24242b]" />
-          <SidebarNavButton
-            icon={avatarSrc}
-            eyebrow={`DRESSING ROOM (${config.accounts.length})`}
-            title="Accounts"
-            active={sidebar === "accounts"}
-            accent="sky"
-            onClick={() => {
-              setSidebar("accounts");
-              setModsInstanceId(null);
-            }}
-          />
+          <div className={sidebarCollapsed ? "my-2 mx-3 border-t border-[#24242b]" : "my-2 mx-4 border-t border-[#24242b]"} />
           <SidebarNavButton
             icon="/assets/three_brothers.png"
             eyebrow={snapshot.is_online ? "DISCORD & HUB" : "NO INTERNET"}
             title="Community"
             badge={snapshot.is_online ? undefined : "OFFLINE"}
             disabled={!snapshot.is_online}
+            collapsed={sidebarCollapsed}
             tooltip={
               snapshot.is_online
                 ? undefined
@@ -470,6 +536,7 @@ export default function App() {
             title="Updates & Logs"
             badge={hasLauncherUpdate ? "UPDATE" : hasUnreadPatchNote ? "NEW" : undefined}
             badgeTone={hasLauncherUpdate ? "emerald" : "orange"}
+            collapsed={sidebarCollapsed}
             active={sidebar === "patch_notes"}
             accent="green"
             onClick={() => {
@@ -479,56 +546,89 @@ export default function App() {
           />
         </nav>
 
-        {/* Dismissible Support / Coffee Donation Card (managed dynamically from /admin) */}
+        {/* Dismissible Support / Coffee Donation Card (compact 44x44 icon button when collapsed) */}
         {!donationDismissed && (patchNotesFeed?.release.donation_enabled ?? true) && (
-          <div className="px-2.5 pb-2.5">
-            <div className="relative bg-gradient-to-b from-[#241b14] via-[#1c1716] to-[#161519] border border-orange-500/45 p-3 shadow-[0_6px_18px_rgba(0,0,0,0.45)] space-y-2">
-              <button
-                type="button"
-                onClick={() => setDonationDismissed(true)}
-                title="Sembunyikan untuk sesi ini"
-                aria-label="Tutup kartu donasi"
-                className="absolute top-1.5 right-1.5 p-0.5 text-stone-500 hover:text-stone-200 transition-colors"
-              >
-                <X className="w-3 h-3" />
-              </button>
-
-              <div className="flex items-start gap-2.5 pr-3">
-                <div className="w-8 h-8 shrink-0 bg-[#141214] border border-orange-500/50 flex items-center justify-center">
+          <div className={sidebarCollapsed ? "px-2.5 pb-2.5 flex justify-center" : "px-2.5 pb-2.5"}>
+            {sidebarCollapsed ? (
+              <div className="relative group/donate">
+                <button
+                  type="button"
+                  data-sfx="success"
+                  onClick={() =>
+                    api.openExternalUrl(
+                      patchNotesFeed?.release.donation_url || `${DEFAULT_WEB_URL}/store`
+                    )
+                  }
+                  aria-label={patchNotesFeed?.release.donation_title || "Like this Launcher?"}
+                  className="w-11 h-11 bg-gradient-to-b from-[#2a1d14] to-[#1a1516] hover:from-[#3a2617] hover:to-[#241a18] border border-orange-500/70 hover:border-orange-400 flex items-center justify-center shadow-[0_6px_16px_rgba(0,0,0,0.5)] transition-colors"
+                >
                   <img
                     src="/assets/gifts.png"
-                    alt=""
-                    className="w-6 h-6 object-contain pixelated"
+                    alt="Support Pumpkin Project"
+                    className="w-6 h-6 object-contain pixelated group-hover/donate:scale-110 transition-transform"
                   />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] text-orange-300 leading-tight">
+                </button>
+                <div className="pointer-events-none opacity-0 -translate-x-1 group-hover/donate:opacity-100 group-hover/donate:translate-x-0 transition-all duration-150 absolute left-full top-1/2 -translate-y-1/2 ml-2.5 px-2.5 py-1.5 bg-[#121216]/95 border border-orange-500/80 text-[11px] text-white whitespace-nowrap shadow-[0_8px_22px_rgba(0,0,0,0.85)] z-50">
+                  <div className="text-orange-300">
                     {patchNotesFeed?.release.donation_title || "Like this Launcher?"}
                   </div>
-                  <p className="text-[10px] text-stone-300/90 leading-snug mt-0.5">
-                    {patchNotesFeed?.release.donation_subtitle ||
-                      "Buy us a coffee to support Pumpkin Project!"}
-                  </p>
+                  <div className="text-[9.5px] text-stone-300 flex items-center gap-1 mt-0.5">
+                    <Coffee className="w-3 h-3 text-orange-400" />
+                    <span>
+                      {patchNotesFeed?.release.donation_button_text || "Give us a Coffee"}
+                    </span>
+                  </div>
                 </div>
               </div>
+            ) : (
+              <div className="relative bg-gradient-to-b from-[#241b14] via-[#1c1716] to-[#161519] border border-orange-500/45 p-3 shadow-[0_6px_18px_rgba(0,0,0,0.45)] space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setDonationDismissed(true)}
+                  title="Sembunyikan untuk sesi ini"
+                  aria-label="Tutup kartu donasi"
+                  className="absolute top-1.5 right-1.5 p-0.5 text-stone-500 hover:text-stone-200 transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                </button>
 
-              <button
-                type="button"
-                data-sfx="success"
-                onClick={() =>
-                  api.openExternalUrl(
-                    patchNotesFeed?.release.donation_url || `${DEFAULT_WEB_URL}/store`
-                  )
-                }
-                className="w-full py-1.5 px-2.5 bg-gradient-to-b from-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#ea580c] border border-orange-400/70 text-[10.5px] text-white tracking-wide inline-flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
-              >
-                <Coffee className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">
-                  {patchNotesFeed?.release.donation_button_text || "Give us a Coffee"}
-                </span>
-                <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-80" />
-              </button>
-            </div>
+                <div className="flex items-start gap-2.5 pr-3">
+                  <div className="w-8 h-8 shrink-0 bg-[#141214] border border-orange-500/50 flex items-center justify-center">
+                    <img
+                      src="/assets/gifts.png"
+                      alt=""
+                      className="w-6 h-6 object-contain pixelated"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-orange-300 leading-tight">
+                      {patchNotesFeed?.release.donation_title || "Like this Launcher?"}
+                    </div>
+                    <p className="text-[10px] text-stone-300/90 leading-snug mt-0.5">
+                      {patchNotesFeed?.release.donation_subtitle ||
+                        "Buy us a coffee to support Pumpkin Project!"}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-sfx="success"
+                  onClick={() =>
+                    api.openExternalUrl(
+                      patchNotesFeed?.release.donation_url || `${DEFAULT_WEB_URL}/store`
+                    )
+                  }
+                  className="w-full py-1.5 px-2.5 bg-gradient-to-b from-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#ea580c] border border-orange-400/70 text-[10.5px] text-white tracking-wide inline-flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+                >
+                  <Coffee className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {patchNotesFeed?.release.donation_button_text || "Give us a Coffee"}
+                  </span>
+                  <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -538,6 +638,7 @@ export default function App() {
             icon="/assets/gear.png"
             eyebrow="LAUNCHER"
             title="Settings"
+            collapsed={sidebarCollapsed}
             active={sidebar === "settings"}
             accent="green"
             onClick={() => {
@@ -545,113 +646,136 @@ export default function App() {
               setModsInstanceId(null);
             }}
           />
-          <div className="px-4 text-[10px] text-stone-500 truncate">
-            {activeInstance.name} &nbsp;•&nbsp; MC {activeInstance.minecraft_version}
-          </div>
+          {!sidebarCollapsed && (
+            <div className="px-4 text-[10px] text-stone-500 truncate">
+              {activeInstance.name} &nbsp;•&nbsp; MC {activeInstance.minecraft_version}
+            </div>
+          )}
         </div>
       </aside>
 
       {/* Right Workspace Area */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Top Sub-Navigation Bar */}
-        <header className="bg-[#1c1c1e] border-b border-[#323238] px-6 pt-3 pb-0 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex flex-col">
-            <span className="text-[10.5px] text-stone-400 tracking-wider">
-              {sidebar === "java"
-                ? `MINECRAFT: JAVA EDITION — ${activeInstance.name.toUpperCase()}`
-                : sidebar === "rust"
-                ? `MINECRAFT: RUST EDITION — ${activeInstance.name.toUpperCase()}`
-                : sidebar === "accounts"
-                ? `ACCOUNTS & DRESSING ROOM — ${config.accounts.length} PROFILES`
-                : sidebar === "community"
-                ? "PUMPKIN PROJECT COMMUNITY — DISCORD"
-                : sidebar === "patch_notes"
-                ? "UPDATES & LOGS — PUMPKIN LAUNCHER"
-                : "LAUNCHER SETTINGS"}
-            </span>
+        {/* Top Sub-Navigation Bar (with enlarged Sidebar Collapse Toggle & consistent vertical alignment) */}
+        <header className="bg-[#1c1c1e] border-b border-[#323238] px-5 min-h-[64px] flex items-center justify-between gap-4 shrink-0">
+          <div
+            className={`flex items-center ${hasHeaderTabs ? "self-stretch" : ""} gap-3.5 min-w-0`}
+          >
+            <button
+              type="button"
+              data-sfx="tab"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={
+                sidebarCollapsed
+                  ? "Tampilkan menu samping penuh"
+                  : "Perkecil menu samping (ikon saja)"
+              }
+              aria-label={
+                sidebarCollapsed ? "Perluas menu samping" : "Perkecil menu samping"
+              }
+              className="w-10 h-10 bg-[#141418] hover:bg-[#24242d] border border-[#34343e] hover:border-orange-500/70 text-stone-200 hover:text-white flex items-center justify-center shrink-0 transition-colors"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-5 h-5 text-orange-400" />
+              ) : (
+                <PanelLeftClose className="w-5 h-5" />
+              )}
+            </button>
 
-            {isEditionView ? (
-              <div className="flex items-center gap-6 mt-2">
-                {(showPumpkinMapTab
-                  ? ([
-                      ["play", "Play"],
-                      ["instances", `Instances (${editionInstances.length})`],
-                      ["screenshots", "Screenshots"],
-                      ["map", "Map"],
-                    ] as const)
-                  : ([
-                      ["play", "Play"],
-                      ["instances", `Instances (${editionInstances.length})`],
-                      ["screenshots", "Screenshots"],
-                    ] as const)
-                ).map(([id, label]) => {
-                  const active = effectiveEditionTab === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      data-sfx="tab"
-                      onClick={() => {
-                        setEditionTab(id);
-                        if (id === "instances") {
-                          setModsInstanceId(null);
-                        }
-                      }}
-                      className={`pb-2.5 text-xs border-b-[3px] transition-colors ${
-                        active
-                          ? sidebar === "rust"
-                            ? "border-orange-500 text-white"
-                            : "border-[#46a832] text-white"
-                          : "border-transparent text-stone-400 hover:text-stone-200"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : sidebar === "patch_notes" ? (
-              <div className="flex items-center gap-6 mt-2">
-                {(
-                  [
-                    [
-                      "patch_notes",
-                      `Patch Notes${
-                        patchNotesFeed && patchNotesFeed.notes.length > 0
-                          ? ` (${patchNotesFeed.notes.length})`
-                          : ""
-                      }`,
-                    ],
-                    ["logs", `Logs (${snapshot.logs.length})`],
-                  ] as const
-                ).map(([id, label]) => {
-                  const active = updatesTab === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      data-sfx="tab"
-                      onClick={() => setUpdatesTab(id)}
-                      className={`pb-2.5 text-xs border-b-[3px] transition-colors inline-flex items-center gap-1.5 ${
-                        active
-                          ? "border-[#46a832] text-white"
-                          : "border-transparent text-stone-400 hover:text-stone-200"
-                      }`}
-                    >
-                      <span>{label}</span>
-                      {id === "patch_notes" && hasLauncherUpdate && (
-                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                      )}
-                    </button>
-                  );
-                })}
+            {hasHeaderTabs ? (
+              <div className="flex flex-col justify-between self-stretch pt-2.5 min-w-0">
+                <span className="text-[10.5px] text-stone-400 tracking-wider leading-tight truncate">
+                  {headerTitle}
+                </span>
+
+                {isEditionView ? (
+                  <div className="flex items-center gap-6 mt-1.5">
+                    {(showPumpkinMapTab
+                      ? ([
+                          ["play", "Play"],
+                          ["instances", `Instances (${editionInstances.length})`],
+                          ["screenshots", "Screenshots"],
+                          ["map", "Map"],
+                        ] as const)
+                      : ([
+                          ["play", "Play"],
+                          ["instances", `Instances (${editionInstances.length})`],
+                          ["screenshots", "Screenshots"],
+                        ] as const)
+                    ).map(([id, label]) => {
+                      const active = effectiveEditionTab === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          data-sfx="tab"
+                          onClick={() => {
+                            setEditionTab(id);
+                            if (id === "instances") {
+                              setModsInstanceId(null);
+                            }
+                          }}
+                          className={`pb-2.5 text-xs border-b-[3px] transition-colors ${
+                            active
+                              ? sidebar === "rust"
+                                ? "border-orange-500 text-white"
+                                : "border-[#46a832] text-white"
+                              : "border-transparent text-stone-400 hover:text-stone-200"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-6 mt-1.5">
+                    {(
+                      [
+                        [
+                          "patch_notes",
+                          `Patch Notes${
+                            patchNotesFeed && patchNotesFeed.notes.length > 0
+                              ? ` (${patchNotesFeed.notes.length})`
+                              : ""
+                          }`,
+                        ],
+                        ["logs", `Logs (${snapshot.logs.length})`],
+                      ] as const
+                    ).map(([id, label]) => {
+                      const active = updatesTab === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          data-sfx="tab"
+                          onClick={() => setUpdatesTab(id)}
+                          className={`pb-2.5 text-xs border-b-[3px] transition-colors inline-flex items-center gap-1.5 ${
+                            active
+                              ? "border-[#46a832] text-white"
+                              : "border-transparent text-stone-400 hover:text-stone-200"
+                          }`}
+                        >
+                          <span>{label}</span>
+                          {id === "patch_notes" && hasLauncherUpdate && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="h-3" />
+              <div className="flex items-center min-w-0">
+                <h2 className="text-[13.5px] sm:text-sm text-stone-100 tracking-wider leading-none truncate">
+                  {headerTitle}
+                </h2>
+              </div>
             )}
           </div>
 
-          <div className="pb-2">
+          <div className="flex items-center shrink-0">
             {!snapshot.is_online ? (
               <button
                 type="button"
@@ -806,6 +930,7 @@ export default function App() {
             activeInstance={activeInstance}
             discordRpcStatus={snapshot.discord_rpc_status}
             onUpdateConfig={updateConfig}
+            onChangeUiScale={handleChangeUiScale}
             onResetConfig={async () => {
               const fresh = await api.resetConfig();
               setConfig(fresh);
@@ -839,6 +964,7 @@ function SidebarNavButton({
   badge,
   badgeTone = "amber",
   disabled,
+  collapsed = false,
   tooltip,
   active,
   accent,
@@ -850,6 +976,7 @@ function SidebarNavButton({
   badge?: string;
   badgeTone?: "amber" | "emerald" | "orange";
   disabled?: boolean;
+  collapsed?: boolean;
   tooltip?: string;
   active: boolean;
   accent: "green" | "orange" | "sky" | "indigo";
@@ -869,39 +996,75 @@ function SidebarNavButton({
       : badgeTone === "orange"
       ? "bg-orange-950/90 border-orange-500/80 text-orange-300"
       : "bg-amber-950/80 border-amber-500/60 text-amber-300";
+  const dotColor =
+    badgeTone === "emerald"
+      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]"
+      : badgeTone === "orange"
+      ? "bg-orange-400 shadow-[0_0_8px_rgba(251,146,60,0.85)]"
+      : "bg-amber-400";
+
   return (
-    <button
-      type="button"
-      data-sfx="tab"
-      disabled={disabled}
-      title={tooltip}
-      onClick={disabled ? undefined : onClick}
-      className={`relative w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${
-        disabled
-          ? "text-stone-500 opacity-60 cursor-not-allowed"
-          : active
-          ? "bg-[#26272b] text-white"
-          : "text-stone-300 hover:bg-[#222227] hover:text-white"
-      }`}
-    >
-      {active && !disabled && (
-        <span className={`absolute left-0 top-0 bottom-0 w-1 ${barColor}`} />
+    <div className="relative group/nav w-full">
+      <button
+        type="button"
+        data-sfx="tab"
+        disabled={disabled}
+        title={collapsed ? undefined : tooltip}
+        aria-label={title}
+        onClick={disabled ? undefined : onClick}
+        className={`relative w-full flex items-center ${
+          collapsed ? "justify-center px-0 py-2.5" : "gap-3 px-4 py-2.5 text-left"
+        } transition-colors ${
+          disabled
+            ? "text-stone-500 opacity-60 cursor-not-allowed"
+            : active
+            ? "bg-[#26272b] text-white"
+            : "text-stone-300 hover:bg-[#222227] hover:text-white"
+        }`}
+      >
+        {active && !disabled && (
+          <span className={`absolute left-0 top-0 bottom-0 w-1 ${barColor}`} />
+        )}
+        <div className="relative shrink-0">
+          <img
+            src={icon}
+            alt={title}
+            className={`w-7 h-7 object-contain pixelated ${disabled ? "grayscale" : ""}`}
+          />
+          {collapsed && badge && (
+            <span
+              className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 border border-[#141416] ${dotColor}`}
+            />
+          )}
+        </div>
+        {!collapsed && (
+          <>
+            <div className="min-w-0 flex-1">
+              <div className="text-[9.5px] text-stone-400 leading-tight truncate">{eyebrow}</div>
+              <div className="text-xs leading-tight mt-0.5 truncate">{title}</div>
+            </div>
+            {badge && (
+              <span
+                className={`px-1.5 py-0.5 text-[9px] tracking-wider border shrink-0 ${badgeColor}`}
+              >
+                {badge}
+              </span>
+            )}
+          </>
+        )}
+      </button>
+
+      {collapsed && (
+        <div className="pointer-events-none opacity-0 -translate-x-1 group-hover/nav:opacity-100 group-hover/nav:translate-x-0 transition-all duration-150 absolute left-full top-1/2 -translate-y-1/2 ml-2.5 px-2.5 py-1.5 bg-[#121216]/95 border border-[#3d3d4a] text-[11px] text-white whitespace-nowrap shadow-[0_8px_22px_rgba(0,0,0,0.85)] z-50 flex items-center gap-2">
+          <span>{title}</span>
+          {badge && (
+            <span className={`px-1.5 py-0.5 text-[9px] tracking-wider border ${badgeColor}`}>
+              {badge}
+            </span>
+          )}
+        </div>
       )}
-      <img
-        src={icon}
-        alt={title}
-        className={`w-7 h-7 object-contain pixelated shrink-0 ${disabled ? "grayscale" : ""}`}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="text-[9.5px] text-stone-400 leading-tight truncate">{eyebrow}</div>
-        <div className="text-xs leading-tight mt-0.5 truncate">{title}</div>
-      </div>
-      {badge && (
-        <span className={`px-1.5 py-0.5 text-[9px] tracking-wider border shrink-0 ${badgeColor}`}>
-          {badge}
-        </span>
-      )}
-    </button>
+    </div>
   );
 }
 

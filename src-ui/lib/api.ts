@@ -15,6 +15,7 @@ import type {
   MinecraftTextures,
   ModCompatInfo,
   ModrinthSearchItem,
+  ModrinthVersionItem,
   OfficialBackgroundItem,
   PatchNotesFeed,
   PumpkinServerHub,
@@ -39,6 +40,7 @@ export const POMME_GITHUB_URL = "https://github.com/PommeMC/Client";
 export const api = {
   getConfig: () => invoke<LauncherConfig>("get_config"),
   saveConfig: (config: LauncherConfig) => invoke<LauncherConfig>("save_config", { config }),
+  setUiScale: (scale: number) => invoke<LauncherConfig>("set_ui_scale", { scale }),
   resetConfig: () => invoke<LauncherConfig>("reset_config"),
   setDiscordScreen: (screen: string) => invoke<void>("set_discord_screen", { screen }),
   addOfflineAccount: (params: {
@@ -100,6 +102,22 @@ export const api = {
     invoke<ModrinthSearchItem[]>("search_modrinth", { query, mcVersion }),
   checkModsCompat: (slugs: string[], mcVersion: string) =>
     invoke<ModCompatInfo[]>("check_mods_compat", { slugs, mcVersion }),
+  fetchModrinthVersions: (slug: string, mcVersion: string, filterMcVersion = true) =>
+    invoke<ModrinthVersionItem[]>("fetch_modrinth_versions", {
+      slug,
+      mcVersion,
+      filterMcVersion,
+    }),
+  cleanupModFiles: (
+    instanceId: string,
+    staleFilenames: string[],
+    keepFilename?: string | null
+  ) =>
+    invoke<InstalledModFile[]>("cleanup_mod_files", {
+      instanceId,
+      staleFilenames,
+      keepFilename: keepFilename ?? null,
+    }),
   listInstalledMods: (instanceId: string) =>
     invoke<InstalledModFile[]>("list_installed_mods", { instanceId }),
   toggleInstalledMod: (instanceId: string, filename: string, enable: boolean) =>

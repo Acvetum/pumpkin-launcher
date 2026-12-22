@@ -1,4 +1,4 @@
-import { FolderOpen, RotateCcw } from "lucide-react";
+import { FolderOpen, Minus, Monitor, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { AppPaths, DiscordRpcStatus, InstanceProfile, LauncherConfig } from "../types";
@@ -8,17 +8,23 @@ interface SettingsViewProps {
   activeInstance: InstanceProfile;
   discordRpcStatus: DiscordRpcStatus;
   onUpdateConfig: (patch: Partial<LauncherConfig>) => void;
+  onChangeUiScale: (scale: number) => void;
   onResetConfig: () => void;
 }
+
+const SCALE_PRESETS = [0.75, 0.85, 0.9, 1.0, 1.1, 1.25, 1.5] as const;
 
 export function SettingsView({
   config,
   activeInstance,
   discordRpcStatus,
   onUpdateConfig,
+  onChangeUiScale,
   onResetConfig,
 }: SettingsViewProps) {
   const [paths, setPaths] = useState<AppPaths | null>(null);
+  const currentScale = Math.min(1.5, Math.max(0.75, config.ui_scale || 1.0));
+  const scalePercent = Math.round(currentScale * 100);
 
   useEffect(() => {
     api
@@ -29,6 +35,88 @@ export function SettingsView({
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-4">
+      {/* Display & Native WebView UI Scaling */}
+      <div className="mc-card p-5 space-y-3.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-orange-400 tracking-wider">
+            <Monitor className="w-4 h-4" />
+            <span>TAMPILAN &amp; UI SCALING</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="px-2.5 py-0.5 bg-[#141418] border border-orange-500/60 text-orange-300 text-[11px]">
+              {scalePercent}%
+            </span>
+            <button
+              type="button"
+              disabled={scalePercent === 100}
+              onClick={() => onChangeUiScale(1.0)}
+              className="px-2.5 py-1 bg-[#26262c] hover:bg-[#32323a] border border-[#3e3e48] text-stone-200 text-[11px] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              Reset 100%
+            </button>
+          </div>
+        </div>
+
+        <p className="text-stone-400 text-[11px] leading-relaxed">
+          Sesuaikan skala antarmuka launcher agar nyaman di layar laptop kecil, monitor 1080p,
+          maupun 2K/4K. Shortcut cepat: <code className="text-stone-200">Ctrl +</code> /{" "}
+          <code className="text-stone-200">Ctrl -</code> /{" "}
+          <code className="text-stone-200">Ctrl 0</code>.
+        </p>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            disabled={scalePercent <= 75}
+            onClick={() => onChangeUiScale(currentScale - 0.05)}
+            aria-label="Perkecil skala UI"
+            className="w-8 h-8 bg-[#18181d] hover:bg-[#26262e] border border-[#383844] text-stone-200 flex items-center justify-center shrink-0 disabled:opacity-40 transition-colors"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <input
+            type="range"
+            min={75}
+            max={150}
+            step={5}
+            value={scalePercent}
+            onChange={(e) => onChangeUiScale(Number(e.target.value) / 100)}
+            className="flex-1 accent-orange-500 cursor-pointer"
+          />
+          <button
+            type="button"
+            disabled={scalePercent >= 150}
+            onClick={() => onChangeUiScale(currentScale + 0.05)}
+            aria-label="Perbesar skala UI"
+            className="w-8 h-8 bg-[#18181d] hover:bg-[#26262e] border border-[#383844] text-stone-200 flex items-center justify-center shrink-0 disabled:opacity-40 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SCALE_PRESETS.map((preset) => {
+            const pct = Math.round(preset * 100);
+            const active = Math.abs(currentScale - preset) < 0.01;
+            return (
+              <button
+                key={pct}
+                type="button"
+                data-sfx="tab"
+                onClick={() => onChangeUiScale(preset)}
+                className={`px-2.5 py-1 text-[11px] border transition-colors ${
+                  active
+                    ? "bg-[#3a8626] border-[#6ace4a] text-white"
+                    : "bg-[#16161b] hover:bg-[#25252d] border-[#353540] text-stone-300"
+                }`}
+              >
+                {pct}%{pct === 100 ? " (Default)" : ""}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="mc-card p-5 space-y-3 text-xs">
         <div className="text-orange-400 tracking-wider">GENERAL &amp; HEMAT RAM</div>
         <div className="flex flex-col gap-2.5">

@@ -25,12 +25,14 @@ use backend::{
 use discord_rpc::DiscordRpcManager;
 use config::{
     APP_ID, AccountProfile, AuthMode, DEFAULT_INSTANCE_ID, DEFAULT_RUST_INSTANCE_ID, Edition,
-    InstanceProfile, JavaDistChoice, LauncherConfig, LoaderMode, RustClientSource,
+    InstanceProfile, JavaDistChoice, LauncherConfig, LoaderMode, RustClientSource, clamp_ui_scale,
     clear_ms_refresh_token_for, default_hero_backgrounds, default_mods_catalog,
     validate_offline_username,
 };
 use lighty_launcher::prelude::{AppState, InstanceControl, Loader};
-use mods::{FabricLoaderOption, InstalledModFile, ModCompatInfo, ModrinthSearchItem};
+use mods::{
+    FabricLoaderOption, InstalledModFile, ModCompatInfo, ModrinthSearchItem, ModrinthVersionItem,
+};
 use rust_edition::{RustBinaryStatus, RustReleaseOption, stop_native_process};
 use screenshots::ScreenshotGroup;
 use serde::{Deserialize, Serialize};
@@ -102,6 +104,7 @@ fn get_config(state: State<'_, BackendState>) -> Result<LauncherConfig, String> 
 
 #[tauri::command]
 fn save_config(
+    app: AppHandle,
     state: State<'_, BackendState>,
     config: LauncherConfig,
 ) -> Result<LauncherConfig, String> {
@@ -109,10 +112,30 @@ fn save_config(
     cleaned.normalize();
     cleaned.save().map_err(|e| e.to_string())?;
     let mut guard = state.config.lock().map_err(|e| e.to_string())?;
+    let scale_changed = (guard.ui_scale - cleaned.ui_scale).abs() > f64::EPSILON;
     *guard = cleaned.clone();
     drop(guard);
+    if scale_changed && let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_zoom(cleaned.ui_scale);
+    }
     state.sync_discord_presence();
     Ok(cleaned)
+}
+
+#[tauri::command]
+fn set_ui_scale(
+    app: AppHandle,
+    state: State<'_, BackendState>,
+    scale: f64,
+) -> Result<LauncherConfig, String> {
+    let clamped = clamp_ui_scale(scale);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_zoom(clamped);
+    }
+    let mut guard = state.config.lock().map_err(|e| e.to_string())?;
+    guard.ui_scale = clamped;
+    guard.save().map_err(|e| e.to_string())?;
+    Ok(guard.clone())
 }
 
 #[tauri::command]
@@ -125,9 +148,12 @@ fn set_discord_screen(state: State<'_, BackendState>, screen: String) -> Result<
 }
 
 #[tauri::command]
-fn reset_config(state: State<'_, BackendState>) -> Result<LauncherConfig, String> {
+fn reset_config(app: AppHandle, state: State<'_, BackendState>) -> Result<LauncherConfig, String> {
     let fresh = LauncherConfig::default();
     fresh.save().map_err(|e| e.to_string())?;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_zoom(fresh.ui_scale);
+    }
     let mut guard = state.config.lock().map_err(|e| e.to_string())?;
     *guard = fresh.clone();
     Ok(fresh)
@@ -687,6 +713,29 @@ async fn check_mods_compat(
     mods::check_modrinth_compat(&slugs, &mc_version, "fabric")
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fetch_modrinth_versions(
+    slug: String,
+    mc_version: String,
+    filter_mc_version: Option<bool>,
+) -> Result<Vec<ModrinthVersionItem>, String> {
+    mods::fetch_modrinth_versions(&slug, &mc_version, "fabric", filter_mc_version.unwrap_or(true))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cleanup_mod_files(
+    instance_id: String,
+    stale_filenames: Vec<String>,
+    keep_filename: Option<String>,
+) -> Result<Vec<InstalledModFile>, String> {
+    let dir = LauncherConfig::instance_mods_dir(&instance_id);
+    mods::cleanup_mod_files(&dir, &stale_filenames, keep_filename.as_deref())
+        .map_err(|e| e.to_string())?;
+    mods::list_installed_mods(&dir).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1371,6 +1420,7 @@ pub fn run() {
                 );
             }
             let main_win = win_builder.build()?;
+            let _ = main_win.set_zoom(config.ui_scale);
 
             let state = app.state::<BackendState>();
             let handle = app.handle().clone();
@@ -1532,6 +1582,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            set_ui_scale,
             reset_config,
             set_discord_screen,
             add_offline_account,
@@ -1556,6 +1607,8 @@ pub fn run() {
             fetch_fabric_loader_versions,
             search_modrinth,
             check_mods_compat,
+            fetch_modrinth_versions,
+            cleanup_mod_files,
             list_installed_mods,
             toggle_installed_mod,
             delete_installed_mod,

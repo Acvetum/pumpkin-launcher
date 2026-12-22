@@ -22,6 +22,10 @@ export interface ModToggleItem {
   description: string;
   category: string;
   enabled: boolean;
+  icon_url?: string | null;
+  version_id?: string | null;
+  version_number?: string | null;
+  filename?: string | null;
 }
 
 export interface InstanceProfile {
@@ -82,6 +86,7 @@ export interface LauncherConfig {
   minimize_to_tray: boolean;
   close_on_launch: boolean;
   sound_effects: boolean;
+  ui_scale: number;
   discord_rpc: boolean;
   discord_app_id: string;
   selected_instance_id: string;
@@ -172,8 +177,23 @@ export interface ModrinthSearchItem {
 export interface ModCompatInfo {
   slug: string;
   compatible: boolean;
+  version_id: string | null;
   version_number: string | null;
   filename: string | null;
+  icon_url: string | null;
+}
+
+export interface ModrinthVersionItem {
+  id: string;
+  name: string;
+  version_number: string;
+  version_type: string;
+  game_versions: string[];
+  loaders: string[];
+  date_published: string;
+  downloads: number;
+  filename: string | null;
+  file_size: number;
 }
 
 export interface InstalledModFile {

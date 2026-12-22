@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub const APP_ID: &str = "PumpkinLauncher";
 pub const DEFAULT_INSTANCE_ID: &str = "pumpkincraft";
-pub const DEFAULT_INSTANCE_NAME: &str = "PumpkinCraft Official";
+pub const DEFAULT_INSTANCE_NAME: &str = "PumpkinCraft";
 pub const DEFAULT_RUST_INSTANCE_ID: &str = "pumpkincraft-rust";
 pub const DEFAULT_RUST_INSTANCE_NAME: &str = "PumpkinCraft Rust Edition";
 pub const DEFAULT_MC_VERSION: &str = "26.3";
@@ -182,67 +182,93 @@ pub struct ModToggleItem {
     pub description: String,
     pub category: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub version_number: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
 }
 
 /// Curated ATLauncher-style default Fabric mods (performance + essential utilities).
 pub fn default_mods_catalog(enable_defaults: bool) -> Vec<ModToggleItem> {
+    let mk = |slug: &str, name: &str, desc: &str, cat: &str, enabled: bool| ModToggleItem {
+        slug: slug.into(),
+        name: name.into(),
+        description: desc.into(),
+        category: cat.into(),
+        enabled,
+        icon_url: None,
+        version_id: None,
+        version_number: None,
+        filename: None,
+    };
     vec![
-        ModToggleItem {
-            slug: "sodium".into(),
-            name: "Sodium".into(),
-            description: "Rendering engine modern & peningkat FPS paling signifikan untuk Fabric.".into(),
-            category: "Performance".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "fabric-api".into(),
-            name: "Fabric API".into(),
-            description: "Library inti wajib bagi hampir seluruh mod Fabric.".into(),
-            category: "Library".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "lithium".into(),
-            name: "Lithium".into(),
-            description: "Optimasi fisika game, AI mob, dan chunk ticking tanpa ubah gameplay.".into(),
-            category: "Performance".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "ferrite-core".into(),
-            name: "FerriteCore".into(),
-            description: "Mengurangi penggunaan RAM Minecraft secara drastis.".into(),
-            category: "Memory".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "immediatelyfast".into(),
-            name: "ImmediatelyFast".into(),
-            description: "Mempercepat immediate-mode rendering (HUD, font, block entity).".into(),
-            category: "Performance".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "entityculling".into(),
-            name: "Entity Culling".into(),
-            description: "Tidak merender entity & block entity yang terhalang tembok.".into(),
-            category: "Performance".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "modmenu".into(),
-            name: "Mod Menu".into(),
-            description: "Menambahkan daftar mod dan tombol pengaturan mod di dalam game.".into(),
-            category: "Utility".into(),
-            enabled: enable_defaults,
-        },
-        ModToggleItem {
-            slug: "iris".into(),
-            name: "Iris Shaders".into(),
-            description: "Mod shader pack modern yang kompatibel penuh dengan Sodium.".into(),
-            category: "Visuals".into(),
-            enabled: false,
-        },
+        mk(
+            "sodium",
+            "Sodium",
+            "Rendering engine modern & peningkat FPS paling signifikan untuk Fabric.",
+            "Performance",
+            enable_defaults,
+        ),
+        mk(
+            "fabric-api",
+            "Fabric API",
+            "Library inti wajib bagi hampir seluruh mod Fabric.",
+            "Library",
+            enable_defaults,
+        ),
+        mk(
+            "lithium",
+            "Lithium",
+            "Optimasi fisika game, AI mob, dan chunk ticking tanpa ubah gameplay.",
+            "Performance",
+            enable_defaults,
+        ),
+        mk(
+            "ferrite-core",
+            "FerriteCore",
+            "Mengurangi penggunaan RAM Minecraft secara drastis.",
+            "Memory",
+            enable_defaults,
+        ),
+        mk(
+            "immediatelyfast",
+            "ImmediatelyFast",
+            "Mempercepat immediate-mode rendering (HUD, font, block entity).",
+            "Performance",
+            enable_defaults,
+        ),
+        mk(
+            "entityculling",
+            "Entity Culling",
+            "Tidak merender entity & block entity yang terhalang tembok.",
+            "Performance",
+            enable_defaults,
+        ),
+        mk(
+            "modmenu",
+            "Mod Menu",
+            "Menambahkan daftar mod dan tombol pengaturan mod di dalam game.",
+            "Utility",
+            enable_defaults,
+        ),
+        mk(
+            "simple-voice-chat",
+            "Simple Voice Chat",
+            "Proximity voice chat & grup suara in-game khusus PumpkinCraft (tekan V).",
+            "Social",
+            enable_defaults,
+        ),
+        mk(
+            "iris",
+            "Iris Shaders",
+            "Mod shader pack modern yang kompatibel penuh dengan Sodium.",
+            "Visuals",
+            false,
+        ),
     ]
 }
 
@@ -364,7 +390,10 @@ impl InstanceProfile {
             };
         }
 
-        if self.name.trim().is_empty() {
+        if self.name.trim().is_empty()
+            || (self.id == DEFAULT_INSTANCE_ID
+                && self.name.trim().eq_ignore_ascii_case("PumpkinCraft Official"))
+        {
             self.name = if self.is_default {
                 match self.edition {
                     Edition::Java => DEFAULT_INSTANCE_NAME.to_string(),
@@ -414,8 +443,11 @@ impl InstanceProfile {
             if self.default_mods.is_empty() {
                 self.default_mods = default_mods_catalog(self.is_default);
             } else {
-                for item in default_mods_catalog(false) {
+                for mut item in default_mods_catalog(false) {
                     if !self.default_mods.iter().any(|m| m.slug == item.slug) {
+                        if self.is_default && item.slug == "simple-voice-chat" {
+                            item.enabled = true;
+                        }
                         self.default_mods.push(item);
                     }
                 }
@@ -441,6 +473,16 @@ impl InstanceProfile {
         for item in self.default_mods.iter().chain(&self.extra_modrinth_mods) {
             if item.enabled && !out.iter().any(|s| s == &item.slug) {
                 out.push(item.slug.clone());
+            }
+        }
+        out
+    }
+
+    pub fn enabled_modrinth_items(&self) -> Vec<ModToggleItem> {
+        let mut out: Vec<ModToggleItem> = Vec::new();
+        for item in self.default_mods.iter().chain(&self.extra_modrinth_mods) {
+            if item.enabled && !out.iter().any(|existing| existing.slug == item.slug) {
+                out.push(item.clone());
             }
         }
         out
@@ -516,6 +558,17 @@ impl AccountProfile {
     }
 }
 
+fn default_ui_scale() -> f64 {
+    1.0
+}
+
+pub fn clamp_ui_scale(scale: f64) -> f64 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 1.0;
+    }
+    ((scale * 20.0).round() / 20.0).clamp(0.75, 1.50)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
@@ -530,6 +583,8 @@ pub struct LauncherConfig {
     pub minimize_to_tray: bool,
     pub close_on_launch: bool,
     pub sound_effects: bool,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f64,
     pub discord_rpc: bool,
     pub discord_app_id: String,
     pub selected_instance_id: String,
@@ -552,6 +607,7 @@ impl Default for LauncherConfig {
             minimize_to_tray: true,
             close_on_launch: false,
             sound_effects: true,
+            ui_scale: 1.0,
             discord_rpc: true,
             discord_app_id: std::env::var("PUMPKIN_DISCORD_APP_ID").unwrap_or_default(),
             selected_instance_id: DEFAULT_INSTANCE_ID.to_string(),
@@ -721,6 +777,7 @@ impl LauncherConfig {
     }
 
     pub fn normalize(&mut self) {
+        self.ui_scale = clamp_ui_scale(self.ui_scale);
         if self.microsoft_client_id.trim().is_empty()
             && let Ok(env_id) = std::env::var("PUMPKINCRAFT_MS_CLIENT_ID")
         {
@@ -964,6 +1021,7 @@ fn migrate_legacy_config(raw: &str) -> LauncherConfig {
         minimize_to_tray: true,
         close_on_launch: false,
         sound_effects: true,
+        ui_scale: 1.0,
         discord_rpc: true,
         discord_app_id: String::new(),
         selected_instance_id: DEFAULT_INSTANCE_ID.to_string(),
@@ -1101,5 +1159,43 @@ mod tests {
             .instances
             .iter()
             .any(|i| i.id == DEFAULT_RUST_INSTANCE_ID && i.is_default && i.edition == Edition::Rust));
+    }
+
+    #[test]
+    fn default_pumpkincraft_includes_simple_voice_chat() {
+        let inst = InstanceProfile::default_pumpkincraft();
+        assert!(inst
+            .default_mods
+            .iter()
+            .any(|m| m.slug == "simple-voice-chat" && m.enabled));
+
+        // Existing default instance config without simple-voice-chat migrates with it enabled.
+        let mut legacy = InstanceProfile::default_pumpkincraft();
+        legacy.default_mods.retain(|m| m.slug != "simple-voice-chat");
+        legacy.normalize();
+        assert!(legacy
+            .default_mods
+            .iter()
+            .any(|m| m.slug == "simple-voice-chat" && m.enabled));
+    }
+
+    #[test]
+    fn default_instance_title_has_no_official_suffix_and_ui_scale_clamps() {
+        let mut inst = InstanceProfile::default_pumpkincraft();
+        assert_eq!(inst.name, "PumpkinCraft");
+
+        inst.name = "PumpkinCraft Official".to_string();
+        inst.normalize();
+        assert_eq!(inst.name, "PumpkinCraft");
+
+        assert_eq!(clamp_ui_scale(0.1), 0.75);
+        assert_eq!(clamp_ui_scale(2.5), 1.50);
+        assert_eq!(clamp_ui_scale(1.13), 1.15);
+        assert_eq!(clamp_ui_scale(f64::NAN), 1.0);
+
+        let legacy_mod_json = r#"{"slug":"sodium","name":"Sodium","description":"desc","category":"Performance","enabled":true}"#;
+        let parsed: ModToggleItem = serde_json::from_str(legacy_mod_json).expect("legacy mod");
+        assert_eq!(parsed.version_id, None);
+        assert_eq!(parsed.icon_url, None);
     }
 }

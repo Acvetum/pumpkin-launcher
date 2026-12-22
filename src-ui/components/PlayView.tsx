@@ -863,7 +863,7 @@ export function PlayView({
                 ? "Butuh internet untuk unduh file game pertama kali"
                 : !isOnline
                 ? "Mode Offline • Singleplayer & Skin Cache aktif"
-                : "© PumpkinProject 2017 - Latest"}
+                : `Copyright PumpkinProject 2017 - ${Math.max(2026, new Date().getFullYear())}`}
             </div>
           </div>
 

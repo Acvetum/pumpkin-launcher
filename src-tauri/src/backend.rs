@@ -963,7 +963,8 @@ pub async fn run_launch(
             }
 
             // Sync disabled mods on disk for THIS instance only.
-            let enabled_slugs = instance.enabled_modrinth_slugs();
+            let enabled_items = instance.enabled_modrinth_items();
+            let enabled_slugs: Vec<String> = enabled_items.iter().map(|m| m.slug.clone()).collect();
             let disabled_slugs: Vec<String> = instance
                 .default_mods
                 .iter()
@@ -974,16 +975,52 @@ pub async fn run_launch(
             let _ = sync_mod_toggles_on_disk(&mods_dir, &enabled_slugs, &disabled_slugs);
 
             let mut compatible_mods: Vec<(String, Option<String>)> = Vec::new();
-            if !enabled_slugs.is_empty() {
+            let mut auto_slugs: Vec<String> = Vec::new();
+            for item in &enabled_items {
+                if let Some(vid) = item
+                    .version_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Some(fname) = item
+                        .filename
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let disabled_path = mods_dir.join(format!("{fname}.disabled"));
+                        if disabled_path.is_file() {
+                            let _ = std::fs::rename(&disabled_path, mods_dir.join(fname));
+                        }
+                    }
+                    if let Ok(mut s) = inner.lock() {
+                        let ver_label = item
+                            .version_number
+                            .as_deref()
+                            .filter(|v| !v.trim().is_empty())
+                            .unwrap_or(vid);
+                        s.push_log(format!(
+                            "[Mods] Menggunakan versi terpin '{}' ({ver_label})",
+                            item.slug
+                        ));
+                    }
+                    compatible_mods.push((item.slug.clone(), Some(vid.to_string())));
+                } else {
+                    auto_slugs.push(item.slug.clone());
+                }
+            }
+
+            if !auto_slugs.is_empty() {
                 if let Ok(mut s) = inner.lock() {
                     s.phase = format!(
                         "Memeriksa kompatibilitas {} mod di Modrinth...",
-                        enabled_slugs.len()
+                        auto_slugs.len()
                     );
                 }
                 emit_inner_snapshot(&inner, &app);
 
-                match check_modrinth_compat(&enabled_slugs, mc_version, "fabric").await {
+                match check_modrinth_compat(&auto_slugs, mc_version, "fabric").await {
                     Ok(results) => {
                         for info in results {
                             if info.compatible {
@@ -1002,7 +1039,9 @@ pub async fn run_launch(
                                 "[Mods] Peringatan cek kompatibilitas gagal ({err}), mencoba install langsung..."
                             ));
                         }
-                        compatible_mods = enabled_slugs.into_iter().map(|s| (s, None)).collect();
+                        for slug in auto_slugs {
+                            compatible_mods.push((slug, None));
+                        }
                     }
                 }
             }

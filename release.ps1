@@ -67,6 +67,8 @@ cargo build --release --manifest-path $CargoToml --features custom-protocol
 if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed." }
 
 Write-Host "`n=== [6/6] Packaging Clean Portable Zip & Computing SHA-256 ===" -ForegroundColor Cyan
+Get-Process -Name "PumpkinLauncher","pumpkincraft-tauri" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
 New-Item -ItemType Directory -Force -Path $PortableDir | Out-Null
 Copy-Item -Force $ReleaseExe $PortableExe
 # Remove duplicate raw Cargo .exe so only portable/PumpkinLauncher/PumpkinLauncher.exe exists
