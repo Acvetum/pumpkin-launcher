@@ -172,6 +172,12 @@ export interface ModrinthSearchItem {
   icon_url: string | null;
   downloads: number;
   author: string;
+  category?: string | null;
+}
+
+export interface ModrinthSearchPage {
+  hits: ModrinthSearchItem[];
+  total_hits: number;
 }
 
 export interface ModCompatInfo {
@@ -200,6 +206,9 @@ export interface InstalledModFile {
   filename: string;
   enabled: boolean;
   size_bytes: number;
+  icon_data_url?: string | null;
+  mod_id?: string | null;
+  version?: string | null;
 }
 
 export interface RustReleaseOption {

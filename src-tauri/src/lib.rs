@@ -31,7 +31,7 @@ use config::{
 };
 use lighty_launcher::prelude::{AppState, InstanceControl, Loader};
 use mods::{
-    FabricLoaderOption, InstalledModFile, ModCompatInfo, ModrinthSearchItem, ModrinthVersionItem,
+    FabricLoaderOption, InstalledModFile, ModCompatInfo, ModrinthSearchPage, ModrinthVersionItem,
 };
 use rust_edition::{RustBinaryStatus, RustReleaseOption, stop_native_process};
 use screenshots::ScreenshotGroup;
@@ -699,8 +699,25 @@ async fn fetch_fabric_loader_versions(mc_version: String) -> Result<Vec<FabricLo
 async fn search_modrinth(
     query: String,
     mc_version: String,
-) -> Result<Vec<ModrinthSearchItem>, String> {
-    mods::search_modrinth_mods(&query, &mc_version, "fabric")
+    category: Option<String>,
+    offset: Option<u32>,
+) -> Result<ModrinthSearchPage, String> {
+    mods::search_modrinth_mods(
+        &query,
+        &mc_version,
+        "fabric",
+        category.as_deref(),
+        offset.unwrap_or(0),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fetch_mod_categories(
+    slugs: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    mods::fetch_modrinth_categories(&slugs)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1606,6 +1623,7 @@ pub fn run() {
             fetch_minecraft_versions,
             fetch_fabric_loader_versions,
             search_modrinth,
+            fetch_mod_categories,
             check_mods_compat,
             fetch_modrinth_versions,
             cleanup_mod_files,

@@ -14,7 +14,7 @@ import type {
   McPanoramaItem,
   MinecraftTextures,
   ModCompatInfo,
-  ModrinthSearchItem,
+  ModrinthSearchPage,
   ModrinthVersionItem,
   OfficialBackgroundItem,
   PatchNotesFeed,
@@ -98,8 +98,20 @@ export const api = {
   fetchMinecraftVersions: () => invoke<string[]>("fetch_minecraft_versions"),
   fetchFabricLoaderVersions: (mcVersion: string) =>
     invoke<FabricLoaderOption[]>("fetch_fabric_loader_versions", { mcVersion }),
-  searchModrinth: (query: string, mcVersion: string) =>
-    invoke<ModrinthSearchItem[]>("search_modrinth", { query, mcVersion }),
+  searchModrinth: (
+    query: string,
+    mcVersion: string,
+    category?: string,
+    offset?: number
+  ) =>
+    invoke<ModrinthSearchPage>("search_modrinth", {
+      query,
+      mcVersion,
+      category: category ?? null,
+      offset: offset ?? 0,
+    }),
+  fetchModCategories: (slugs: string[]) =>
+    invoke<Record<string, string>>("fetch_mod_categories", { slugs }),
   checkModsCompat: (slugs: string[], mcVersion: string) =>
     invoke<ModCompatInfo[]>("check_mods_compat", { slugs, mcVersion }),
   fetchModrinthVersions: (slug: string, mcVersion: string, filterMcVersion = true) =>

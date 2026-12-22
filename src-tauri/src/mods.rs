@@ -29,6 +29,14 @@ pub struct ModrinthSearchItem {
     pub icon_url: Option<String>,
     pub downloads: u64,
     pub author: String,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModrinthSearchPage {
+    pub hits: Vec<ModrinthSearchItem>,
+    pub total_hits: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +68,12 @@ pub struct InstalledModFile {
     pub filename: String,
     pub enabled: bool,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub icon_data_url: Option<String>,
+    #[serde(default)]
+    pub mod_id: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +102,8 @@ struct FabricLoaderMeta {
 #[derive(Debug, Deserialize)]
 struct ModrinthSearchResponse {
     hits: Vec<ModrinthSearchHitRaw>,
+    #[serde(default)]
+    total_hits: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +115,63 @@ struct ModrinthSearchHitRaw {
     icon_url: Option<String>,
     downloads: u64,
     author: String,
+    #[serde(default)]
+    display_categories: Vec<String>,
+    #[serde(default)]
+    categories: Vec<String>,
+}
+
+const LOADER_OR_PLATFORM_TAGS: &[&str] = &[
+    "fabric",
+    "forge",
+    "neoforge",
+    "quilt",
+    "liteloader",
+    "modloader",
+    "rift",
+    "datapack",
+    "minecraft",
+    "bukkit",
+    "spigot",
+    "paper",
+    "purpur",
+    "folia",
+    "velocity",
+    "bungeecord",
+    "waterfall",
+    "sponge",
+    "risugami",
+    "babric",
+    "bta-babric",
+    "java-agent",
+    "legacy-fabric",
+    "ornithe",
+    "niloader",
+];
+
+fn format_category_label(raw: &str) -> String {
+    raw.trim()
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn pick_primary_category(display_categories: &[String], all_categories: &[String]) -> Option<String> {
+    let pick_from = |list: &[String]| {
+        list.iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .find(|s| !s.is_empty() && !LOADER_OR_PLATFORM_TAGS.contains(&s.as_str()))
+            .map(|s| format_category_label(&s))
+    };
+    pick_from(display_categories).or_else(|| pick_from(all_categories))
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,6 +181,8 @@ struct ModrinthProjectSummaryRaw {
     #[serde(default)]
     slug: String,
     icon_url: Option<String>,
+    #[serde(default)]
+    categories: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,18 +260,27 @@ pub async fn fetch_fabric_versions(mc_version: &str) -> anyhow::Result<Vec<Fabri
     Ok(out)
 }
 
-/// Searches Modrinth for Fabric mods compatible with `mc_version`.
+/// Searches Modrinth for mods compatible with `mc_version`, `loader`, and optional `category`, supporting `offset` pagination.
 pub async fn search_modrinth_mods(
     query: &str,
     mc_version: &str,
     loader: &str,
-) -> anyhow::Result<Vec<ModrinthSearchItem>> {
+    category: Option<&str>,
+    offset: u32,
+) -> anyhow::Result<ModrinthSearchPage> {
     let mc = mc_version.trim();
-    let facets = if mc.is_empty() {
-        format!("[[\"project_type:mod\"],[\"categories:{loader}\"]]")
-    } else {
-        format!("[[\"project_type:mod\"],[\"categories:{loader}\"],[\"versions:{mc}\"]]")
-    };
+    let mut facet_parts = vec![
+        "[\"project_type:mod\"]".to_string(),
+        format!("[\"categories:{loader}\"]"),
+    ];
+    if let Some(cat) = category.map(str::trim).filter(|c| !c.is_empty() && *c != "all") {
+        facet_parts.push(format!("[\"categories:{cat}\"]"));
+    }
+    if !mc.is_empty() {
+        facet_parts.push(format!("[\"versions:{mc}\"]"));
+    }
+    let facets = format!("[{}]", facet_parts.join(","));
+    let offset_str = offset.to_string();
 
     let resp = http_client()?
         .get(format!("{MODRINTH_API_BASE}/search"))
@@ -204,6 +288,7 @@ pub async fn search_modrinth_mods(
             ("query", query.trim()),
             ("facets", facets.as_str()),
             ("limit", "24"),
+            ("offset", offset_str.as_str()),
             ("index", "downloads"),
         ])
         .send()
@@ -214,19 +299,61 @@ pub async fn search_modrinth_mods(
     }
 
     let parsed: ModrinthSearchResponse = resp.json().await?;
-    Ok(parsed
+    let hits = parsed
         .hits
         .into_iter()
-        .map(|h| ModrinthSearchItem {
-            project_id: h.project_id,
-            slug: h.slug,
-            title: h.title,
-            description: h.description,
-            icon_url: h.icon_url,
-            downloads: h.downloads,
-            author: h.author,
+        .map(|h| {
+            let category = pick_primary_category(&h.display_categories, &h.categories);
+            ModrinthSearchItem {
+                project_id: h.project_id,
+                slug: h.slug,
+                title: h.title,
+                description: h.description,
+                icon_url: h.icon_url,
+                downloads: h.downloads,
+                author: h.author,
+                category,
+            }
         })
-        .collect())
+        .collect();
+    Ok(ModrinthSearchPage {
+        hits,
+        total_hits: parsed.total_hits,
+    })
+}
+
+/// Batch-fetches primary Modrinth category labels for a list of project slugs via `/v2/projects?ids=[...]`.
+pub async fn fetch_modrinth_categories(slugs: &[String]) -> anyhow::Result<HashMap<String, String>> {
+    let clean: Vec<String> = slugs
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let client = http_client()?;
+    let mut map = HashMap::new();
+    for chunk in clean.chunks(50) {
+        let ids_json = serde_json::to_string(chunk)?;
+        let resp = client
+            .get(format!("{MODRINTH_API_BASE}/projects"))
+            .query(&[("ids", ids_json.as_str())])
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Modrinth projects HTTP {}", resp.status());
+        }
+        let items: Vec<ModrinthProjectSummaryRaw> = resp.json().await?;
+        for item in items {
+            if let Some(cat) = pick_primary_category(&[], &item.categories)
+                && !item.slug.is_empty()
+            {
+                map.insert(item.slug, cat);
+            }
+        }
+    }
+    Ok(map)
 }
 
 /// Batch-fetches Modrinth project icon URLs for multiple slugs in a single API call.
@@ -412,6 +539,159 @@ pub async fn check_modrinth_compat(
     Ok(out)
 }
 
+#[derive(Default)]
+struct JarMetadata {
+    icon_data_url: Option<String>,
+    mod_id: Option<String>,
+    version: Option<String>,
+}
+
+/// Extracts embedded icon, mod id, and version from a `.jar` (or `.jar.disabled`) archive in a single pass.
+fn extract_jar_metadata(jar_path: &Path) -> JarMetadata {
+    use std::io::Read;
+    let mut meta = JarMetadata::default();
+    let Ok(file) = std::fs::File::open(jar_path) else {
+        return meta;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return meta;
+    };
+
+    let mut icon_path: Option<String> = None;
+
+    // 1. Try Fabric: `fabric.mod.json` -> id, version, icon
+    if let Ok(f) = archive.by_name("fabric.mod.json") {
+        let mut raw = String::new();
+        if f.take(64 * 1024).read_to_string(&mut raw).is_ok()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            if let Some(id) = val.get("id").and_then(|v| v.as_str()).map(str::trim)
+                && !id.is_empty()
+            {
+                meta.mod_id = Some(id.to_string());
+            }
+            if let Some(ver) = val.get("version").and_then(|v| v.as_str()).map(str::trim)
+                && !ver.is_empty()
+                && !ver.contains("${")
+            {
+                meta.version = Some(ver.to_string());
+            }
+            if let Some(s) = val.get("icon").and_then(|v| v.as_str()) {
+                icon_path = Some(s.to_string());
+            } else if let Some(obj) = val.get("icon").and_then(|v| v.as_object()) {
+                icon_path = obj
+                    .values()
+                    .filter_map(|v| v.as_str())
+                    .next()
+                    .map(|s| s.to_string());
+            }
+        }
+    }
+
+    // 2. Try Quilt: `quilt.mod.json` -> quilt_loader.{id, version, metadata.icon}
+    if (icon_path.is_none() || meta.mod_id.is_none() || meta.version.is_none())
+        && let Ok(f) = archive.by_name("quilt.mod.json")
+    {
+        let mut raw = String::new();
+        if f.take(64 * 1024).read_to_string(&mut raw).is_ok()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            if meta.mod_id.is_none()
+                && let Some(id) = val
+                    .pointer("/quilt_loader/id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                && !id.is_empty()
+            {
+                meta.mod_id = Some(id.to_string());
+            }
+            if meta.version.is_none()
+                && let Some(ver) = val
+                    .pointer("/quilt_loader/version")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                && !ver.is_empty()
+                && !ver.contains("${")
+            {
+                meta.version = Some(ver.to_string());
+            }
+            if icon_path.is_none() {
+                let icon_val = val.pointer("/quilt_loader/metadata/icon");
+                if let Some(s) = icon_val.and_then(|v| v.as_str()) {
+                    icon_path = Some(s.to_string());
+                } else if let Some(obj) = icon_val.and_then(|v| v.as_object()) {
+                    icon_path = obj
+                        .values()
+                        .filter_map(|v| v.as_str())
+                        .next()
+                        .map(|s| s.to_string());
+                }
+            }
+        }
+    }
+
+    // 3. Try Forge / NeoForge: `META-INF/neoforge.mods.toml` or `META-INF/mods.toml`
+    if icon_path.is_none() || meta.mod_id.is_none() || meta.version.is_none() {
+        for toml_name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+            if let Ok(f) = archive.by_name(toml_name) {
+                let mut raw = String::new();
+                if f.take(64 * 1024).read_to_string(&mut raw).is_ok() {
+                    for line in raw.lines() {
+                        let trimmed = line.trim();
+                        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                            let key = lhs.trim();
+                            let cleaned = rhs.trim().trim_matches('"').trim_matches('\'');
+                            if cleaned.is_empty() {
+                                continue;
+                            }
+                            if key == "logoFile" && icon_path.is_none() {
+                                icon_path = Some(cleaned.to_string());
+                            } else if key == "modId" && meta.mod_id.is_none() {
+                                meta.mod_id = Some(cleaned.to_string());
+                            } else if key == "version"
+                                && meta.version.is_none()
+                                && !cleaned.contains("${")
+                            {
+                                meta.version = Some(cleaned.to_string());
+                            }
+                        }
+                    }
+                }
+                if icon_path.is_some() && meta.mod_id.is_some() && meta.version.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(raw_path) = icon_path {
+        let candidate = raw_path.trim_start_matches('/').to_string();
+        if !candidate.is_empty()
+            && let Ok(mut img_entry) = archive.by_name(&candidate)
+            && img_entry.size() <= 256 * 1024
+        {
+            let mut bytes = Vec::with_capacity(img_entry.size() as usize);
+            if img_entry.read_to_end(&mut bytes).is_ok() {
+                let mime = if candidate.to_ascii_lowercase().ends_with(".webp") {
+                    "image/webp"
+                } else if candidate.to_ascii_lowercase().ends_with(".jpg")
+                    || candidate.to_ascii_lowercase().ends_with(".jpeg")
+                {
+                    "image/jpeg"
+                } else {
+                    "image/png"
+                };
+                meta.icon_data_url = Some(format!(
+                    "data:{mime};base64,{}",
+                    crate::screenshots::encode_base64(&bytes)
+                ));
+            }
+        }
+    }
+
+    meta
+}
+
 /// Lists all `.jar` and `.jar.disabled` mods inside `<game_dir>/mods`.
 pub fn list_installed_mods(mods_dir: &Path) -> anyhow::Result<Vec<InstalledModFile>> {
     if !mods_dir.exists() {
@@ -433,10 +713,14 @@ pub fn list_installed_mods(mods_dir: &Path) -> anyhow::Result<Vec<InstalledModFi
             continue;
         };
         let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let meta = extract_jar_metadata(&path);
         list.push(InstalledModFile {
             filename: name,
             enabled,
             size_bytes,
+            icon_data_url: meta.icon_data_url,
+            mod_id: meta.mod_id,
+            version: meta.version,
         });
     }
     list.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));

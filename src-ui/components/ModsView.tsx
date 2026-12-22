@@ -5,9 +5,12 @@ import {
   Download,
   FolderOpen,
   Layers,
+  LayoutGrid,
+  LayoutList,
   Loader2,
   Package,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
@@ -17,7 +20,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type {
   FabricLoaderOption,
@@ -43,6 +46,27 @@ interface ModsViewProps {
 
 type ModsSubTab = "recommended" | "browse" | "installed";
 type ReleaseChannelFilter = "all" | "release" | "beta" | "alpha";
+type LayoutMode = "compact" | "detail";
+
+const MODRINTH_CATEGORIES = [
+  { id: "all", label: "Semua" },
+  { id: "optimization", label: "Optimization" },
+  { id: "utility", label: "Utility" },
+  { id: "adventure", label: "Adventure" },
+  { id: "decoration", label: "Decoration" },
+  { id: "equipment", label: "Equipment" },
+  { id: "magic", label: "Magic" },
+  { id: "technology", label: "Technology" },
+  { id: "worldgen", label: "Worldgen" },
+  { id: "mobs", label: "Mobs" },
+  { id: "storage", label: "Storage" },
+  { id: "food", label: "Food" },
+  { id: "transportation", label: "Transport" },
+  { id: "management", label: "Management" },
+  { id: "social", label: "Social" },
+] as const;
+
+const PAGE_SIZE = 24;
 
 interface VersionPickerTarget {
   mode: "change" | "add";
@@ -50,6 +74,7 @@ interface VersionPickerTarget {
   slug: string;
   name: string;
   description: string;
+  category?: string | null;
   iconUrl: string | null;
   currentVersionId: string | null;
   currentVersionNumber: string | null;
@@ -99,7 +124,88 @@ function findInstalledJarForMod(
     if (hit) return hit;
   }
 
+  const slugNorm = modItem.slug.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const nameNorm = modItem.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  // Match exact mod_id extracted from fabric.mod.json / quilt.mod.json / mods.toml
+  if (slugNorm.length > 0) {
+    const byId = installedFiles.find((f) => {
+      const idNorm = (f.mod_id ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      return idNorm.length > 0 && idNorm === slugNorm;
+    });
+    if (byId) return byId;
+  }
+
+  // Fallback to filename prefix matching slug (avoiding sodium -> sodium-extra)
+  const s = modItem.slug.toLowerCase();
+  const compact = s.replace(/-/g, "");
+  const byPrefix = installedFiles.find((f) => {
+    const lower = f.filename.toLowerCase();
+    if (lower === `${s}.jar` || lower === `${s}.jar.disabled`) return true;
+    if (lower.startsWith(`${s}-extra`) || lower.startsWith(`${s}_extra`)) return false;
+    return (
+      lower.startsWith(`${s}-`) ||
+      lower.startsWith(`${s}_`) ||
+      lower.startsWith(`${compact}-`) ||
+      lower.startsWith(`${compact}_`)
+    );
+  });
+  if (byPrefix) return byPrefix;
+
+  if (nameNorm.length >= 4) {
+    const byNameId = installedFiles.find((f) => {
+      const idNorm = (f.mod_id ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      return idNorm.length >= 4 && idNorm === nameNorm;
+    });
+    if (byNameId) return byNameId;
+  }
+
   return null;
+}
+
+function findTrackedModForFile(
+  file: InstalledModFile,
+  allTracked: ModToggleItem[]
+): ModToggleItem | null {
+  const lower = file.filename.toLowerCase();
+  const base = lower.endsWith(".disabled") ? lower.slice(0, -".disabled".length) : lower;
+
+  const exactByFilename = allTracked.find(
+    (m) => m.filename && m.filename.trim().toLowerCase() === base
+  );
+  if (exactByFilename) return exactByFilename;
+
+  const fileNorm = lower.replace(/\.jar(\.disabled)?$/, "").replace(/[^a-z0-9]/g, "");
+  const idNorm = (file.mod_id ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (idNorm.length > 0) {
+    const byId = allTracked.find(
+      (m) => m.slug.toLowerCase().replace(/[^a-z0-9]/g, "") === idNorm
+    );
+    if (byId) return byId;
+  }
+
+  return (
+    allTracked.find((m) => {
+      const s = m.slug.toLowerCase();
+      const compact = s.replace(/[^a-z0-9]/g, "");
+      const nameCompact = m.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (lower.startsWith(`${s}-extra`) || lower.startsWith(`${s}_extra`)) return false;
+      return (
+        lower.startsWith(`${s}-`) ||
+        lower.startsWith(`${s}_`) ||
+        lower === `${s}.jar` ||
+        lower === `${s}.jar.disabled` ||
+        (compact.length >= 3 && fileNorm.startsWith(compact)) ||
+        (nameCompact.length >= 4 && fileNorm.startsWith(nameCompact))
+      );
+    }) ?? null
+  );
+}
+
+function formatDownloadCount(downloads: number): string {
+  if (downloads >= 1_000_000) return `${(downloads / 1_000_000).toFixed(1)}M dl`;
+  if (downloads >= 1_000) return `${(downloads / 1_000).toFixed(0)}k dl`;
+  return `${downloads} dl`;
 }
 
 export function ModsView({
@@ -122,11 +228,30 @@ export function ModsView({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ModrinthSearchItem[]>([]);
+  const [totalHits, setTotalHits] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [browseNavMode, setBrowseNavMode] = useState<"scroll" | "pages">("scroll");
   const [searchLoading, setSearchLoading] = useState(false);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  const [searchHasMore, setSearchHasMore] = useState(true);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [recommendedLayout, setRecommendedLayout] = useState<LayoutMode>("detail");
+  const [browseLayout, setBrowseLayout] = useState<LayoutMode>("compact");
+  const [installedLayout, setInstalledLayout] = useState<LayoutMode>("detail");
+  const [pageInput, setPageInput] = useState("");
+  const [scrollRows, setScrollRows] = useState(3);
+  const browseScrollRef = useRef<HTMLDivElement | null>(null);
+  const fetchedCategoriesRef = useRef<Set<string>>(new Set());
+  const latestExtraModsRef = useRef<ModToggleItem[]>(instance.extra_modrinth_mods);
 
   const [installedFiles, setInstalledFiles] = useState<InstalledModFile[]>([]);
   const [versionPicker, setVersionPicker] = useState<VersionPickerTarget | null>(null);
+
+  const allTrackedMods = useMemo(
+    () => [...instance.default_mods, ...instance.extra_modrinth_mods],
+    [instance.default_mods, instance.extra_modrinth_mods]
+  );
 
   const trackedSlugsKey = useMemo(
     () =>
@@ -210,24 +335,82 @@ export function ModsView({
     }
   };
 
-  const runSearch = async (queryOverride?: string) => {
+  const runSearch = async (
+    queryOverride?: string,
+    pageOverride = 1,
+    categoryOverride?: string
+  ) => {
     setSearchLoading(true);
     setSearchError(null);
+    setSearchHasMore(true);
+    setCurrentPage(pageOverride);
+    if (browseScrollRef.current) {
+      browseScrollRef.current.scrollLeft = 0;
+    }
+    const cat = categoryOverride ?? selectedCategory;
+    const offset = (pageOverride - 1) * PAGE_SIZE;
     try {
-      const hits = await api.searchModrinth(
+      const page = await api.searchModrinth(
         queryOverride ?? searchQuery,
-        instance.minecraft_version
+        instance.minecraft_version,
+        cat === "all" ? undefined : cat,
+        offset
       );
-      for (const hit of hits) {
+      for (const hit of page.hits) {
         if (hit.icon_url) {
           iconSessionCache.set(hit.slug.toLowerCase(), hit.icon_url);
         }
       }
-      setSearchResults(hits);
+      setSearchResults(page.hits);
+      setTotalHits(page.total_hits);
+      setSearchHasMore(offset + page.hits.length < page.total_hits && page.hits.length >= PAGE_SIZE);
     } catch (err) {
       setSearchError(String(err));
+      setSearchResults([]);
+      setTotalHits(0);
     } finally {
       setSearchLoading(false);
+    }
+  };
+
+  const loadMoreSearch = async () => {
+    if (
+      browseNavMode !== "scroll" ||
+      searchLoading ||
+      searchLoadingMore ||
+      !searchHasMore ||
+      !isOnline
+    ) {
+      return;
+    }
+    setSearchLoadingMore(true);
+    try {
+      const page = await api.searchModrinth(
+        searchQuery,
+        instance.minecraft_version,
+        selectedCategory === "all" ? undefined : selectedCategory,
+        searchResults.length
+      );
+      setTotalHits(page.total_hits);
+      for (const hit of page.hits) {
+        if (hit.icon_url) {
+          iconSessionCache.set(hit.slug.toLowerCase(), hit.icon_url);
+        }
+      }
+      if (page.hits.length < PAGE_SIZE) {
+        setSearchHasMore(false);
+      }
+      if (page.hits.length > 0) {
+        setSearchResults((prev) => {
+          const seen = new Set(prev.map((item) => item.project_id));
+          const unique = page.hits.filter((item) => !seen.has(item.project_id));
+          return [...prev, ...unique];
+        });
+      }
+    } catch {
+      setSearchHasMore(false);
+    } finally {
+      setSearchLoadingMore(false);
     }
   };
 
@@ -235,6 +418,9 @@ export function ModsView({
   useEffect(() => {
     setCompatMap({});
     setSearchResults([]);
+    setTotalHits(0);
+    setCurrentPage(1);
+    setSearchHasMore(true);
     setVersionPicker(null);
     if (isOnline) {
       loadFabricVersions();
@@ -249,17 +435,108 @@ export function ModsView({
     checkCompatibility(false);
   }, [instance.id, instance.minecraft_version, trackedSlugsKey, isOnline]);
 
+  // Redirect away from Browse if offline, and refresh local jars when viewing installed tab.
   useEffect(() => {
     if (!isOnline && subTab === "browse") {
       setSubTab("installed");
       return;
     }
-    if (subTab === "browse" && isOnline && searchResults.length === 0) {
-      runSearch("");
-    } else if (subTab === "installed") {
+    if (subTab === "installed") {
       refreshInstalled();
     }
   }, [subTab, instance.id, isOnline]);
+
+  // Auto-load Modrinth search results whenever Browse tab is active or filters/nav mode change.
+  useEffect(() => {
+    if (subTab === "browse" && isOnline) {
+      runSearch(searchQuery, 1, selectedCategory);
+    }
+  }, [subTab, instance.id, instance.minecraft_version, selectedCategory, browseNavMode, isOnline]);
+
+  // Native non-passive wheel listener so vertical wheel inside horizontal Browse list
+  // scrolls horizontally ONLY and never leaks vertical scroll to the outer page.
+  useEffect(() => {
+    const el = browseScrollRef.current;
+    if (!el || subTab !== "browse" || browseNavMode !== "scroll") return;
+    const handleWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        let delta = e.deltaY;
+        if (e.deltaMode === 1) delta *= 32;
+        else if (e.deltaMode === 2) delta *= el.clientWidth;
+        el.scrollLeft += delta;
+      }
+    };
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handleWheel);
+    };
+  }, [subTab, browseNavMode, searchResults.length, browseLayout]);
+
+  // Dynamically fill available vertical height in Scroll Kanan mode:
+  // short/windowed screens show ~2-3 rows, tall/fullscreen fills down cleanly.
+  useEffect(() => {
+    if (subTab !== "browse" || browseNavMode !== "scroll") return;
+    const calcRows = () => {
+      const el = browseScrollRef.current;
+      const top = el ? el.getBoundingClientRect().top : 300;
+      const available = Math.max(240, window.innerHeight - top - 52);
+      const cardH = browseLayout === "compact" ? 124 : 190;
+      setScrollRows(Math.max(2, Math.floor(available / cardH)));
+    };
+    calcRows();
+    const timer = window.setTimeout(calcRows, 60);
+    window.addEventListener("resize", calcRows);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("resize", calcRows);
+    };
+  }, [subTab, browseNavMode, browseLayout, searchResults.length]);
+
+  useEffect(() => {
+    latestExtraModsRef.current = instance.extra_modrinth_mods;
+  }, [instance.extra_modrinth_mods]);
+
+  // Backfill real Modrinth categories for existing extra mods saved as generic "Modrinth".
+  useEffect(() => {
+    if (!isOnline) return;
+    const missing = instance.extra_modrinth_mods
+      .filter(
+        (m) =>
+          (!m.category || m.category === "Modrinth") &&
+          !fetchedCategoriesRef.current.has(`${instance.id}:${m.slug}`)
+      )
+      .map((m) => m.slug);
+    if (missing.length === 0) return;
+    for (const slug of missing) {
+      fetchedCategoriesRef.current.add(`${instance.id}:${slug}`);
+    }
+    let cancelled = false;
+    api
+      .fetchModCategories(missing)
+      .then((cats) => {
+        if (cancelled || !cats) return;
+        const current = latestExtraModsRef.current;
+        let changed = false;
+        const next = current.map((m) => {
+          const resolved = cats[m.slug] ?? cats[m.slug.toLowerCase()];
+          if (resolved && (!m.category || m.category === "Modrinth")) {
+            changed = true;
+            return { ...m, category: resolved };
+          }
+          return m;
+        });
+        if (changed) {
+          latestExtraModsRef.current = next;
+          onUpdateInstance(instance.id, { extra_modrinth_mods: next });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [instance.id, instance.extra_modrinth_mods, isOnline]);
 
   const toggleDefaultMod = (slug: string) => {
     const updated = instance.default_mods.map((m) =>
@@ -283,14 +560,18 @@ export function ModsView({
     return null;
   };
 
-  const resolveModIcon = (modItem: ModToggleItem): string | null =>
+  const resolveModIcon = (
+    modItem: ModToggleItem,
+    localFile?: InstalledModFile | null
+  ): string | null =>
+    localFile?.icon_data_url ||
     modItem.icon_url ||
     compatMap[modItem.slug]?.icon_url ||
     iconSessionCache.get(modItem.slug.toLowerCase()) ||
     null;
 
   const addExtraMod = (
-    hit: Pick<ModrinthSearchItem, "slug" | "title" | "description" | "icon_url">,
+    hit: Pick<ModrinthSearchItem, "slug" | "title" | "description" | "icon_url" | "category">,
     chosenVersion?: ModrinthVersionItem | null
   ) => {
     if (findTrackedMod(hit.slug)) return;
@@ -298,7 +579,7 @@ export function ModsView({
       slug: hit.slug,
       name: hit.title,
       description: hit.description,
-      category: "Modrinth",
+      category: hit.category || "Modrinth",
       enabled: true,
       icon_url: hit.icon_url ?? iconSessionCache.get(hit.slug.toLowerCase()) ?? null,
       version_id: chosenVersion ? chosenVersion.id : null,
@@ -348,6 +629,7 @@ export function ModsView({
       slug: hit.slug,
       name: hit.title,
       description: hit.description,
+      category: hit.category ?? null,
       iconUrl: hit.icon_url ?? null,
       currentVersionId: null,
       currentVersionNumber: null,
@@ -368,6 +650,7 @@ export function ModsView({
           slug: target.slug,
           title: target.name,
           description: target.description,
+          category: target.category ?? null,
           icon_url: target.iconUrl,
         },
         chosen
@@ -612,39 +895,53 @@ export function ModsView({
         </div>
 
         {subTab === "recommended" && (
-          <button
-            type="button"
-            onClick={enableAllRecommended}
-            className="text-xs text-emerald-400 hover:text-emerald-300 px-2 py-1"
-          >
-            Aktifkan Semua Default
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={enableAllRecommended}
+              className="text-xs text-emerald-400 hover:text-emerald-300 px-2 py-1"
+            >
+              Aktifkan Semua Default
+            </button>
+            <LayoutModeToggle
+              value={recommendedLayout}
+              onChange={setRecommendedLayout}
+              title="Ubah tampilan Default & Mod Tambahan"
+            />
+          </div>
         )}
       </div>
 
       {/* Sub-Tab 1: Default Recommended Mods + User Added Modrinth Mods */}
       {subTab === "recommended" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {instance.default_mods.map((modItem) => (
-              <TrackedModCard
-                key={modItem.slug}
-                modItem={modItem}
-                variant="default"
-                mcVersion={instance.minecraft_version}
-                iconUrl={resolveModIcon(modItem)}
-                compat={compatMap[modItem.slug]}
-                compatLoading={compatLoading}
-                installedFile={findInstalledJarForMod(
-                  installedFiles,
-                  modItem,
-                  compatMap[modItem.slug]
-                )}
-                isOnline={isOnline}
-                onToggle={() => toggleDefaultMod(modItem.slug)}
-                onChangeVersion={() => openChangeVersionModal("default", modItem)}
-              />
-            ))}
+          <div
+            className={
+              recommendedLayout === "compact"
+                ? "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5"
+                : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
+            }
+          >
+            {instance.default_mods.map((modItem) => {
+              const compat = compatMap[modItem.slug];
+              const localFile = findInstalledJarForMod(installedFiles, modItem, compat);
+              return (
+                <TrackedModCard
+                  key={modItem.slug}
+                  modItem={modItem}
+                  variant="default"
+                  layout={recommendedLayout}
+                  mcVersion={instance.minecraft_version}
+                  iconUrl={resolveModIcon(modItem, localFile)}
+                  compat={compat}
+                  compatLoading={compatLoading}
+                  installedFile={localFile}
+                  isOnline={isOnline}
+                  onToggle={() => toggleDefaultMod(modItem.slug)}
+                  onChangeVersion={() => openChangeVersionModal("default", modItem)}
+                />
+              );
+            })}
           </div>
 
           {instance.extra_modrinth_mods.length > 0 && (
@@ -655,44 +952,51 @@ export function ModsView({
                   {instance.extra_modrinth_mods.length})
                 </span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {instance.extra_modrinth_mods.map((modItem) => (
-                  <TrackedModCard
-                    key={modItem.slug}
-                    modItem={modItem}
-                    variant="extra"
-                    mcVersion={instance.minecraft_version}
-                    iconUrl={resolveModIcon(modItem)}
-                    compat={compatMap[modItem.slug]}
-                    compatLoading={compatLoading}
-                    installedFile={findInstalledJarForMod(
-                      installedFiles,
-                      modItem,
-                      compatMap[modItem.slug]
-                    )}
-                    isOnline={isOnline}
-                    onToggle={() => toggleExtraMod(modItem.slug)}
-                    onChangeVersion={() => openChangeVersionModal("extra", modItem)}
-                    onRemove={() => removeExtraMod(modItem.slug)}
-                  />
-                ))}
+              <div
+                className={
+                  recommendedLayout === "compact"
+                    ? "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5"
+                    : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
+                }
+              >
+                {instance.extra_modrinth_mods.map((modItem) => {
+                  const compat = compatMap[modItem.slug];
+                  const localFile = findInstalledJarForMod(installedFiles, modItem, compat);
+                  return (
+                    <TrackedModCard
+                      key={modItem.slug}
+                      modItem={modItem}
+                      variant="extra"
+                      layout={recommendedLayout}
+                      mcVersion={instance.minecraft_version}
+                      iconUrl={resolveModIcon(modItem, localFile)}
+                      compat={compat}
+                      compatLoading={compatLoading}
+                      installedFile={localFile}
+                      isOnline={isOnline}
+                      onToggle={() => toggleExtraMod(modItem.slug)}
+                      onChangeVersion={() => openChangeVersionModal("extra", modItem)}
+                      onRemove={() => removeExtraMod(modItem.slug)}
+                    />
+                  );
+                })}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Sub-Tab 2: Modrinth Search Browser (with Optional Version Picker) */}
+      {/* Sub-Tab 2: Modrinth Search Browser (with Optional Version Picker, Scroll & Pagination) */}
       {subTab === "browse" && (
         <div className="space-y-3">
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              runSearch();
+              runSearch(searchQuery, 1, selectedCategory);
             }}
-            className="flex items-center gap-2"
+            className="flex flex-wrap items-center gap-2"
           >
-            <div className="flex-1 flex items-center gap-2 bg-[#151518] border border-[#3a3a42] px-3 py-2">
+            <div className="flex-1 min-w-[200px] flex items-center gap-2 bg-[#151518] border border-[#3a3a42] px-3 py-2">
               <Search className="w-4 h-4 text-stone-400" />
               <input
                 type="text"
@@ -709,145 +1013,453 @@ export function ModsView({
             >
               {searchLoading ? "Mencari..." : "Cari"}
             </button>
+
+            {/* Navigation mode toggle: Horizontal Scroll vs Page Numbers */}
+            <div
+              className="inline-flex border border-[#3a3a42] bg-[#151518] shrink-0 text-[11px]"
+              title="Pilih cara navigasi hasil Modrinth"
+            >
+              <button
+                type="button"
+                onClick={() => setBrowseNavMode("scroll")}
+                className={`px-2.5 py-2 transition-colors ${
+                  browseNavMode === "scroll"
+                    ? "bg-[#3a8626] text-white"
+                    : "text-stone-400 hover:text-white"
+                }`}
+              >
+                Scroll Kanan
+              </button>
+              <button
+                type="button"
+                onClick={() => setBrowseNavMode("pages")}
+                className={`px-2.5 py-2 transition-colors ${
+                  browseNavMode === "pages"
+                    ? "bg-[#3a8626] text-white"
+                    : "text-stone-400 hover:text-white"
+                }`}
+              >
+                Halaman 1,2,3
+              </button>
+            </div>
+
+            {/* Card layout toggle: Compact vs Detail */}
+            <LayoutModeToggle
+              value={browseLayout}
+              onChange={setBrowseLayout}
+              title="Ubah tampilan kartu Modrinth"
+            />
           </form>
+
+          {/* Modrinth Category Filter Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {MODRINTH_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSelectedCategory(cat.id)}
+                className={`px-2.5 py-1 text-[11px] border shrink-0 transition-colors ${
+                  selectedCategory === cat.id
+                    ? "bg-[#3a8626] border-[#6ace4a]/60 text-white"
+                    : "bg-[#151518] border-[#32323a] text-stone-300 hover:bg-[#222228]"
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
 
           {searchError && <div className="text-xs text-red-400">⚠ {searchError}</div>}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {searchResults.map((hit) => {
-              const tracked = findTrackedMod(hit.slug);
-              return (
-                <div key={hit.project_id} className="mc-card p-3 flex items-start gap-3">
-                  <ModIconThumb iconUrl={hit.icon_url} name={hit.title} fallback="package" />
+          {!searchLoading && searchResults.length === 0 && !searchError && (
+            <div className="mc-card p-6 text-center text-xs text-stone-400">
+              Tidak ada mod <b>Fabric</b> yang ditemukan untuk{" "}
+              <b>MC {instance.minecraft_version}</b>
+              {selectedCategory !== "all" ? ` di kategori "${selectedCategory}"` : ""}.
+            </div>
+          )}
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm text-white truncate">{hit.title}</span>
-                      <span className="text-[10px] text-stone-400 shrink-0">
-                        {hit.downloads >= 1_000_000
-                          ? `${(hit.downloads / 1_000_000).toFixed(1)}M dl`
-                          : hit.downloads >= 1_000
-                          ? `${(hit.downloads / 1_000).toFixed(0)}k dl`
-                          : `${hit.downloads} dl`}
-                      </span>
+          {searchResults.length > 0 && browseNavMode === "scroll" && (
+            <>
+              <div
+                ref={browseScrollRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 280) {
+                    loadMoreSearch();
+                  }
+                }}
+                className="overflow-x-auto overscroll-contain pb-2"
+              >
+                <div
+                  style={{ gridTemplateRows: `repeat(${scrollRows}, minmax(0, 1fr))` }}
+                  className={`grid grid-flow-col gap-3 w-max ${
+                    browseLayout === "compact"
+                      ? "auto-cols-[225px] sm:auto-cols-[245px]"
+                      : "auto-cols-[310px] sm:auto-cols-[345px]"
+                  }`}
+                >
+                  {searchResults.map((hit) => (
+                    <ModrinthResultCard
+                      key={hit.project_id}
+                      hit={hit}
+                      layout={browseLayout}
+                      tracked={findTrackedMod(hit.slug)}
+                      isOnline={isOnline}
+                      onAdd={() => addExtraMod(hit, null)}
+                      onPickVersion={() => openAddWithVersionModal(hit)}
+                    />
+                  ))}
+                  {searchLoadingMore && (
+                    <div className="mc-card px-4 py-3 flex items-center justify-center text-xs text-stone-400 row-span-full">
+                      Memuat mod berikutnya...
                     </div>
-                    <div className="text-[11px] text-stone-400 truncate">oleh {hit.author}</div>
-                    <p className="text-xs text-stone-300/90 mt-1 line-clamp-2">
-                      {hit.description}
-                    </p>
-                    {tracked?.item.version_number && (
-                      <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] bg-orange-950/60 border border-orange-500/50 text-orange-300">
-                        <Tag className="w-2.5 h-2.5" />
-                        <span>Pinned: {tracked.item.version_number}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={Boolean(tracked)}
-                      onClick={() => addExtraMod(hit, null)}
-                      title={
-                        tracked
-                          ? "Mod sudah ada di instance ini"
-                          : "Tambah langsung dengan versi terbaru kompatibel"
-                      }
-                      className={`px-2.5 py-1.5 text-xs inline-flex items-center justify-center gap-1 ${
-                        tracked
-                          ? "bg-[#1a2e18] border border-emerald-700/60 text-emerald-400"
-                          : "mc-small-green-btn text-white"
-                      }`}
-                    >
-                      {tracked ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      <span>{tracked ? "Ditambah" : "Tambah"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      data-sfx="tab"
-                      disabled={!isOnline}
-                      onClick={() => openAddWithVersionModal(hit)}
-                      title={
-                        tracked
-                          ? "Ubah versi mod yang digunakan pada instance ini"
-                          : "Pilih versi Modrinth spesifik (opsional) sebelum menambah"
-                      }
-                      className="px-2.5 py-1 text-[10.5px] bg-[#18181f] hover:bg-[#262632] border border-[#3a3a48] hover:border-orange-500/70 text-stone-200 hover:text-white inline-flex items-center justify-center gap-1 transition-colors disabled:opacity-40"
-                    >
-                      <Tag className="w-3 h-3 text-orange-400" />
-                      <span>{tracked ? "Ubah Versi" : "Pilih Versi"}</span>
-                    </button>
-                  </div>
+                  )}
                 </div>
-              );
-            })}
-          </div>
+              </div>
+
+              <div className="text-[11px] text-stone-500 flex items-center justify-between">
+                <span>
+                  Menampilkan {searchResults.length} dari {totalHits.toLocaleString()} mod • Scroll ke
+                  kanan untuk memuat lebih banyak
+                </span>
+                {!searchHasMore && <span>Semua hasil sudah ditampilkan</span>}
+              </div>
+            </>
+          )}
+
+          {searchResults.length > 0 && browseNavMode === "pages" && (
+            <>
+              <div
+                className={
+                  browseLayout === "compact"
+                    ? "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5"
+                    : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
+                }
+              >
+                {searchResults.map((hit) => (
+                  <ModrinthResultCard
+                    key={hit.project_id}
+                    hit={hit}
+                    layout={browseLayout}
+                    tracked={findTrackedMod(hit.slug)}
+                    isOnline={isOnline}
+                    onAdd={() => addExtraMod(hit, null)}
+                    onPickVersion={() => openAddWithVersionModal(hit)}
+                  />
+                ))}
+              </div>
+
+              {(() => {
+                const totalPages = Math.max(1, Math.ceil(totalHits / PAGE_SIZE));
+                const windowStart = Math.max(1, currentPage - 2);
+                const windowEnd = Math.min(totalPages, windowStart + 4);
+                const pageNumbers: number[] = [];
+                for (let p = windowStart; p <= windowEnd; p += 1) {
+                  pageNumbers.push(p);
+                }
+                const jumpToPage = () => {
+                  const parsed = parseInt(pageInput, 10);
+                  if (Number.isNaN(parsed)) return;
+                  const target = Math.max(1, Math.min(totalPages, parsed));
+                  setPageInput("");
+                  if (target !== currentPage) {
+                    runSearch(searchQuery, target, selectedCategory);
+                  }
+                };
+                return (
+                  <div className="pt-3 flex flex-col items-center gap-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={currentPage <= 1 || searchLoading}
+                        onClick={() => runSearch(searchQuery, currentPage - 1, selectedCategory)}
+                        className="px-2.5 py-1 bg-[#1b1b20] hover:bg-[#26262c] border border-[#3a3a42] text-stone-200 disabled:opacity-40"
+                      >
+                        Prev
+                      </button>
+                      {windowStart > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => runSearch(searchQuery, 1, selectedCategory)}
+                            className="px-2.5 py-1 bg-[#1b1b20] hover:bg-[#26262c] border border-[#3a3a42] text-stone-300"
+                          >
+                            1
+                          </button>
+                          {windowStart > 2 && <span className="px-1 text-stone-500">...</span>}
+                        </>
+                      )}
+                      {pageNumbers.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          disabled={searchLoading}
+                          onClick={() => runSearch(searchQuery, p, selectedCategory)}
+                          className={`px-2.5 py-1 border ${
+                            p === currentPage
+                              ? "bg-[#3a8626] border-[#6ace4a]/60 text-white"
+                              : "bg-[#1b1b20] hover:bg-[#26262c] border-[#3a3a42] text-stone-300"
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                      {windowEnd < totalPages && (
+                        <>
+                          {windowEnd < totalPages - 1 && (
+                            <span className="px-1 text-stone-500">...</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => runSearch(searchQuery, totalPages, selectedCategory)}
+                            className="px-2.5 py-1 bg-[#1b1b20] hover:bg-[#26262c] border border-[#3a3a42] text-stone-300"
+                          >
+                            {totalPages}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={currentPage >= totalPages || searchLoading}
+                        onClick={() => runSearch(searchQuery, currentPage + 1, selectedCategory)}
+                        className="px-2.5 py-1 bg-[#1b1b20] hover:bg-[#26262c] border border-[#3a3a42] text-stone-200 disabled:opacity-40"
+                      >
+                        Next
+                      </button>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          jumpToPage();
+                        }}
+                        className="inline-flex items-center gap-1 ml-2 pl-2 border-l border-[#34343c]"
+                      >
+                        <span className="text-[11px] text-stone-400">Ke hal:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          value={pageInput}
+                          onChange={(e) => setPageInput(e.target.value)}
+                          placeholder={`${currentPage}`}
+                          className="w-16 bg-[#151518] border border-[#3a3a42] px-2 py-1 text-xs text-white text-center outline-none focus:border-[#46a832]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={searchLoading || !pageInput.trim()}
+                          className="px-2.5 py-1 bg-[#2a2a32] hover:bg-[#3a8626] border border-[#3a3a42] text-stone-200 hover:text-white disabled:opacity-40 transition-colors"
+                        >
+                          Go
+                        </button>
+                      </form>
+                    </div>
+
+                    <span className="text-[11px] text-stone-400">
+                      Halaman {currentPage} dari {totalPages.toLocaleString()} (
+                      {totalHits.toLocaleString()} mod)
+                    </span>
+                  </div>
+                );
+              })()}
+            </>
+          )}
         </div>
       )}
 
       {/* Sub-Tab 3: Actual .jar files inside `instances/<id>/mods/` */}
       {subTab === "installed" && (
-        <div className="mc-card p-4 space-y-2">
-          <div className="flex items-center justify-between mb-2">
+        <div className="mc-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-stone-300">
               File mod di <code>instances/{instance.id}/mods/</code> (toggle ON/OFF rename{" "}
               <code>.jar</code> ↔ <code>.jar.disabled</code>)
             </span>
-            <button
-              type="button"
-              onClick={refreshInstalled}
-              className="px-2.5 py-1 text-xs bg-[#26262c] hover:bg-[#32323a] border border-[#3e3e46] text-stone-200 inline-flex items-center gap-1.5"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Refresh</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={refreshInstalled}
+                className="px-2.5 py-1.5 text-xs bg-[#26262c] hover:bg-[#32323a] border border-[#3e3e46] text-stone-200 inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Refresh</span>
+              </button>
+              <LayoutModeToggle
+                value={installedLayout}
+                onChange={setInstalledLayout}
+                title="Ubah tampilan File di mods/"
+              />
+            </div>
           </div>
 
           {installedFiles.length === 0 ? (
             <div className="text-xs text-stone-400 py-6 text-center">
               Belum ada file mod di <code>instances/{instance.id}/mods/</code>. Klik <b>PLAY</b>{" "}
-              pada instance ini dengan mode <b>Fabric</b> untuk mengunduh mod aktif otomatis.
+              pada instance ini dengan mode <b>{instance.loader_mode}</b> untuk mengunduh mod aktif
+              otomatis.
+            </div>
+          ) : installedLayout === "compact" ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
+              {installedFiles.map((file) => {
+                const tracked = findTrackedModForFile(file, allTrackedMods);
+                return (
+                  <div
+                    key={file.filename}
+                    title={
+                      tracked
+                        ? `${tracked.name} (${file.filename})\n${tracked.description}`
+                        : file.filename
+                    }
+                    className={`bg-[#1a1a1f] border border-[#32323a] p-3 flex flex-col gap-2.5 ${
+                      file.enabled
+                        ? tracked?.category === "Dependency"
+                          ? "border-l-[3px] border-l-sky-500"
+                          : "border-l-[3px] border-l-[#46a832]"
+                        : "opacity-75"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <ModIconThumb
+                        iconUrl={file.icon_data_url || (tracked ? resolveModIcon(tracked) : null)}
+                        name={tracked?.name ?? file.filename}
+                        fallback="package"
+                        sizeClass="w-11 h-11"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-xs font-medium truncate leading-snug ${
+                            file.enabled ? "text-stone-100" : "text-stone-500 line-through"
+                          }`}
+                        >
+                          {tracked?.name ?? file.filename}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                          {tracked?.category && renderModCategoryBadge(tracked.category)}
+                          <span className="text-[10px] text-stone-500 shrink-0">
+                            {tracked?.category ? "• " : ""}
+                            {formatBytes(file.size_bytes)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mt-auto flex items-center justify-between gap-1.5 pt-2 border-t border-[#2a2a30]">
+                      <span
+                        className="text-[10px] font-mono text-stone-400 truncate min-w-0"
+                        title={file.version ?? file.filename}
+                      >
+                        {file.version ?? "lokal"}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => deleteDiskFile(file.filename)}
+                          className="p-1 text-stone-400 hover:text-red-400"
+                          title={
+                            tracked?.category === "Dependency"
+                              ? "Dependency wajib — hati-hati sebelum menghapus"
+                              : "Hapus file .jar"
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <ModToggleSwitch
+                          checked={file.enabled}
+                          onChange={() => toggleDiskFile(file.filename, !file.enabled)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           ) : (
-            <div className="divide-y divide-[#2e2e34]">
-              {installedFiles.map((file) => (
-                <div
-                  key={file.filename}
-                  className="py-2.5 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`text-xs truncate ${
-                        file.enabled ? "text-stone-100" : "text-stone-500 line-through"
-                      }`}
-                    >
-                      {file.filename}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {installedFiles.map((file) => {
+                const tracked = findTrackedModForFile(file, allTrackedMods);
+                return (
+                  <div
+                    key={file.filename}
+                    title={file.filename}
+                    className={`bg-[#1a1a1f] border border-[#32323a] p-3.5 flex flex-col gap-2.5 ${
+                      file.enabled
+                        ? tracked?.category === "Dependency"
+                          ? "border-l-[3px] border-l-sky-500"
+                          : "border-l-[3px] border-l-[#46a832]"
+                        : "opacity-75"
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <ModIconThumb
+                        iconUrl={file.icon_data_url || (tracked ? resolveModIcon(tracked) : null)}
+                        name={tracked?.name ?? file.filename}
+                        fallback="package"
+                        sizeClass="w-12 h-12"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-sm font-medium leading-tight truncate ${
+                            file.enabled ? "text-white" : "text-stone-500 line-through"
+                          }`}
+                        >
+                          {tracked?.name ?? file.filename}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {tracked?.category && renderModCategoryBadge(tracked.category, true)}
+                          {file.version && (
+                            <span className="text-[10px] px-1.5 py-0.5 bg-[#18181c] border border-[#34343c] text-stone-300 font-mono">
+                              {file.version}
+                            </span>
+                          )}
+                          <span className="text-[10px] px-1.5 py-0.5 bg-[#151518] border border-[#35353c] text-stone-300">
+                            {formatBytes(file.size_bytes)}
+                          </span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 border ${
+                              file.enabled
+                                ? "bg-emerald-950/50 border-emerald-700/60 text-emerald-300"
+                                : "bg-stone-900 border-stone-700 text-stone-400"
+                            }`}
+                          >
+                            {file.enabled ? "Aktif" : "Nonaktif"}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-stone-500 font-mono truncate mt-1">
+                          {file.filename}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[10px] text-stone-500">
-                      {formatBytes(file.size_bytes)}
+
+                    <p className="text-xs text-stone-300/90 leading-relaxed line-clamp-2">
+                      {tracked?.description ||
+                        "File mod lokal (.jar) yang tidak tercatat di daftar Modrinth instance ini."}
+                    </p>
+
+                    <div className="mt-auto pt-2 border-t border-[#2a2a30] flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-stone-500 font-mono truncate">
+                        {tracked?.slug ?? file.mod_id ?? "lokal"}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => deleteDiskFile(file.filename)}
+                          className="p-1.5 text-stone-400 hover:text-red-400"
+                          title={
+                            tracked?.category === "Dependency"
+                              ? "Dependency wajib — hati-hati sebelum menghapus"
+                              : "Hapus file .jar"
+                          }
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                        <ModToggleSwitch
+                          checked={file.enabled}
+                          onChange={() => toggleDiskFile(file.filename, !file.enabled)}
+                        />
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <ModToggleSwitch
-                      checked={file.enabled}
-                      onChange={() => toggleDiskFile(file.filename, !file.enabled)}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => deleteDiskFile(file.filename)}
-                      className="p-1.5 text-stone-400 hover:text-red-400"
-                      title="Hapus file .jar"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -913,9 +1525,75 @@ function ModIconThumb({
   );
 }
 
+function renderModCategoryBadge(category: string, pill = false) {
+  if (category === "Dependency") {
+    return (
+      <span
+        title="Dependency wajib untuk mod lain — jangan dihapus sembarangan"
+        className={`bg-sky-950/70 border border-sky-700/60 text-sky-300 shrink-0 ${
+          pill ? "text-[10px] px-1.5 py-0.5" : "text-[9.5px] px-1 py-0 leading-tight"
+        }`}
+      >
+        Dependency
+      </span>
+    );
+  }
+  if (pill) {
+    return (
+      <span className="text-[10px] px-1.5 py-0.5 bg-[#151518] border border-[#35353c] text-stone-400 shrink-0">
+        {category}
+      </span>
+    );
+  }
+  return <span className="text-[10px] text-stone-400 truncate">{category}</span>;
+}
+
+function LayoutModeToggle({
+  value,
+  onChange,
+  title,
+}: {
+  value: LayoutMode;
+  onChange: (next: LayoutMode) => void;
+  title?: string;
+}) {
+  return (
+    <div
+      className="inline-flex border border-[#3a3a42] bg-[#151518] shrink-0"
+      title={title ?? "Ubah tampilan"}
+    >
+      <button
+        type="button"
+        onClick={() => onChange("compact")}
+        className={`p-1.5 transition-colors ${
+          value === "compact"
+            ? "bg-[#3a8626] text-white"
+            : "text-stone-400 hover:text-white"
+        }`}
+        title="Tampilan Ringkas"
+      >
+        <LayoutGrid className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange("detail")}
+        className={`p-1.5 transition-colors ${
+          value === "detail"
+            ? "bg-[#3a8626] text-white"
+            : "text-stone-400 hover:text-white"
+        }`}
+        title="Tampilan Detail"
+      >
+        <LayoutList className="w-4 h-4" />
+      </button>
+    </div>
+  );
+}
+
 function TrackedModCard({
   modItem,
   variant,
+  layout,
   mcVersion,
   iconUrl,
   compat,
@@ -928,6 +1606,7 @@ function TrackedModCard({
 }: {
   modItem: ModToggleItem;
   variant: "default" | "extra";
+  layout: LayoutMode;
   mcVersion: string;
   iconUrl: string | null;
   compat?: ModCompatInfo;
@@ -939,106 +1618,204 @@ function TrackedModCard({
   onRemove?: () => void;
 }) {
   const isPinned = Boolean(modItem.version_id);
+  const isDependency = modItem.category === "Dependency";
+  const resolvedVersion =
+    modItem.version_number ?? installedFile?.version ?? compat?.version_number ?? null;
 
-  return (
-    <div
-      className={`mc-card p-3.5 flex items-start gap-3 ${
-        variant === "extra"
-          ? modItem.enabled
-            ? "border-l-[3px] border-l-orange-500"
-            : "border-l-[3px] border-l-stone-600 opacity-75"
-          : modItem.enabled
-          ? "border-l-[3px] border-l-[#46a832]"
-          : "opacity-75"
-      }`}
-    >
-      <ModIconThumb
-        iconUrl={iconUrl}
-        name={modItem.name}
-        fallback={variant === "default" ? "sparkles" : "package"}
-      />
+  const borderClass =
+    variant === "extra"
+      ? isDependency
+        ? modItem.enabled
+          ? "border-l-[3px] border-l-sky-500"
+          : "border-l-[3px] border-l-sky-700/70 opacity-75"
+        : modItem.enabled
+        ? "border-l-[3px] border-l-orange-500"
+        : "border-l-[3px] border-l-stone-600 opacity-75"
+      : modItem.enabled
+      ? "border-l-[3px] border-l-[#46a832]"
+      : "opacity-75";
 
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-sm text-white truncate">{modItem.name}</span>
-          <span className="text-[10px] px-1.5 py-0.5 bg-[#151518] border border-[#35353c] text-stone-400 shrink-0">
-            {modItem.category}
+  if (layout === "compact") {
+    return (
+      <div
+        title={`${modItem.name} — ${modItem.description || modItem.slug}`}
+        className={`mc-card p-3 flex flex-col gap-2.5 ${borderClass}`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <ModIconThumb
+            iconUrl={iconUrl}
+            name={modItem.name}
+            fallback={variant === "default" ? "sparkles" : "package"}
+            sizeClass="w-11 h-11"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1 min-w-0">
+              <div className="text-xs text-white font-medium truncate leading-snug">
+                {modItem.name}
+              </div>
+              {compat?.compatible && (
+                <span
+                  title={`Kompatibel dengan MC ${mcVersion}`}
+                  className="text-emerald-400 inline-flex items-center shrink-0"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                </span>
+              )}
+              {compat && !compat.compatible && (
+                <span
+                  title={`Belum rilis di MC ${mcVersion}`}
+                  className="text-amber-400 inline-flex items-center shrink-0"
+                >
+                  <XCircle className="w-3 h-3" />
+                </span>
+              )}
+              {!compat && compatLoading && isOnline && (
+                <Loader2 className="w-3 h-3 animate-spin text-stone-500 shrink-0" />
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+              {renderModCategoryBadge(modItem.category)}
+              {installedFile && (
+                <span className="text-[10px] text-stone-500 shrink-0">
+                  • {formatBytes(installedFile.size_bytes)}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-auto flex items-center justify-between gap-1.5 pt-2 border-t border-[#2a2a30]">
+          <span
+            className="text-[10px] font-mono text-stone-400 truncate min-w-0"
+            title={resolvedVersion ?? modItem.slug}
+          >
+            {resolvedVersion ?? "—"}
           </span>
-        </div>
-
-        {/* Version Info Row */}
-        <div className="flex flex-wrap items-center gap-1.5 mt-1">
-          {isPinned ? (
-            <span
-              title={`Versi dikunci ke ${modItem.version_number ?? modItem.version_id}`}
-              className="text-[10px] px-1.5 py-0.5 bg-orange-950/70 border border-orange-500/60 text-orange-300 inline-flex items-center gap-1 max-w-full"
-            >
-              <Tag className="w-2.5 h-2.5 shrink-0" />
-              <span className="truncate">
-                Pinned: {modItem.version_number ?? modItem.version_id}
-              </span>
-            </span>
-          ) : compat ? (
-            compat.compatible ? (
-              <span
-                title={`Otomatis menggunakan versi terbaru untuk MC ${mcVersion}`}
-                className="text-[10px] px-1.5 py-0.5 bg-emerald-950/60 border border-emerald-600/50 text-emerald-300 inline-flex items-center gap-1 max-w-full"
-              >
-                <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">Auto: {compat.version_number ?? "Terbaru"}</span>
-              </span>
-            ) : (
-              <span className="text-[10px] px-1.5 py-0.5 bg-amber-950/60 border border-amber-600/50 text-amber-300 inline-flex items-center gap-1">
-                <XCircle className="w-2.5 h-2.5 shrink-0" />
-                <span>Belum rilis di MC {mcVersion}</span>
-              </span>
-            )
-          ) : compatLoading && isOnline ? (
-            <span className="text-[10px] px-1.5 py-0.5 bg-[#16161b] border border-[#343440] text-stone-400 inline-flex items-center gap-1">
-              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
-              <span>Memuat versi...</span>
-            </span>
-          ) : (
-            <span className="text-[10px] px-1.5 py-0.5 bg-[#16161b] border border-[#343440] text-stone-400 inline-flex items-center gap-1">
-              <Tag className="w-2.5 h-2.5 shrink-0" />
-              <span>Auto (Terbaru)</span>
-            </span>
-          )}
-
-          {installedFile && (
-            <span
-              title={installedFile.filename}
-              className={`text-[9.5px] px-1.5 py-0.5 border ${
-                installedFile.enabled
-                  ? "bg-[#172818] border-emerald-700/60 text-emerald-300"
-                  : "bg-[#1a1a20] border-[#393944] text-stone-400"
-              }`}
-            >
-              {installedFile.enabled ? "Terpasang" : "Nonaktif"}
-            </span>
-          )}
-        </div>
-
-        <p className="text-xs text-stone-400 mt-1.5 line-clamp-2 leading-relaxed">
-          {modItem.description || modItem.slug}
-        </p>
-      </div>
-
-      <div className="flex flex-col items-end gap-2 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <ModToggleSwitch checked={modItem.enabled} onChange={onToggle} />
-          {onRemove && (
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={onRemove}
-              className="p-1.5 text-stone-400 hover:text-red-400 transition-colors"
-              title="Hapus mod dari instance ini"
+              data-sfx="tab"
+              disabled={!isOnline}
+              onClick={onChangeVersion}
+              title={
+                isOnline
+                  ? isPinned
+                    ? `Pinned ke ${modItem.version_number ?? modItem.version_id} — klik untuk ubah`
+                    : "Ubah versi mod ini dari Modrinth"
+                  : "Butuh koneksi internet untuk memilih versi mod"
+              }
+              className={`p-1 border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                isPinned
+                  ? "bg-orange-950/60 border-orange-500/60 text-orange-300 hover:bg-orange-900/60"
+                  : "bg-[#17171d] hover:bg-[#252530] border-[#393947] hover:border-orange-500/70 text-stone-300 hover:text-white"
+              }`}
             >
-              <Trash2 className="w-4 h-4" />
+              <Tag className="w-3.5 h-3.5" />
             </button>
-          )}
+            {onRemove && (
+              <button
+                type="button"
+                onClick={onRemove}
+                className="p-1 text-stone-400 hover:text-red-400"
+                title={
+                  isDependency
+                    ? "Dependency wajib — hati-hati sebelum menghapus"
+                    : "Hapus mod dari instance ini"
+                }
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <ModToggleSwitch checked={modItem.enabled} onChange={onToggle} />
+          </div>
         </div>
+      </div>
+    );
+  }
 
+  return (
+    <div className={`mc-card p-3.5 flex flex-col gap-3 ${borderClass}`}>
+      <div className="flex items-start gap-3 min-w-0">
+        <ModIconThumb
+          iconUrl={iconUrl}
+          name={modItem.name}
+          fallback={variant === "default" ? "sparkles" : "package"}
+          sizeClass="w-12 h-12"
+        />
+
+        <div className="min-w-0 flex-1">
+          <div className="text-sm text-white font-medium leading-tight truncate">
+            {modItem.name}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+            {renderModCategoryBadge(modItem.category, true)}
+            {installedFile && (
+              <span className="text-[10px] px-1.5 py-0.5 bg-[#151518] border border-[#35353c] text-stone-400">
+                {formatBytes(installedFile.size_bytes)}
+              </span>
+            )}
+            {installedFile && (
+              <span
+                title={installedFile.filename}
+                className={`text-[9.5px] px-1.5 py-0.5 border ${
+                  installedFile.enabled
+                    ? "bg-[#172818] border-emerald-700/60 text-emerald-300"
+                    : "bg-[#1a1a20] border-[#393944] text-stone-400"
+                }`}
+              >
+                {installedFile.enabled ? "Terpasang" : "Nonaktif"}
+              </span>
+            )}
+          </div>
+
+          {/* Version Info Row */}
+          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+            {isPinned ? (
+              <span
+                title={`Versi dikunci ke ${modItem.version_number ?? modItem.version_id}`}
+                className="text-[10px] px-1.5 py-0.5 bg-orange-950/70 border border-orange-500/60 text-orange-300 inline-flex items-center gap-1 max-w-full"
+              >
+                <Tag className="w-2.5 h-2.5 shrink-0" />
+                <span className="truncate">
+                  Pinned: {modItem.version_number ?? modItem.version_id}
+                </span>
+              </span>
+            ) : compat ? (
+              compat.compatible ? (
+                <span
+                  title={`Otomatis menggunakan versi terbaru untuk MC ${mcVersion}`}
+                  className="text-[10px] px-1.5 py-0.5 bg-emerald-950/60 border border-emerald-600/50 text-emerald-300 inline-flex items-center gap-1 max-w-full"
+                >
+                  <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                  <span className="truncate">Auto: {compat.version_number ?? "Terbaru"}</span>
+                </span>
+              ) : (
+                <span className="text-[10px] px-1.5 py-0.5 bg-amber-950/60 border border-amber-600/50 text-amber-300 inline-flex items-center gap-1">
+                  <XCircle className="w-2.5 h-2.5 shrink-0" />
+                  <span>Belum rilis di MC {mcVersion}</span>
+                </span>
+              )
+            ) : compatLoading && isOnline ? (
+              <span className="text-[10px] px-1.5 py-0.5 bg-[#16161b] border border-[#343440] text-stone-400 inline-flex items-center gap-1">
+                <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                <span>Memuat versi...</span>
+              </span>
+            ) : (
+              <span className="text-[10px] px-1.5 py-0.5 bg-[#16161b] border border-[#343440] text-stone-400 inline-flex items-center gap-1">
+                <Tag className="w-2.5 h-2.5 shrink-0" />
+                <span>Auto (Terbaru)</span>
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <p className="text-xs text-stone-300/90 leading-relaxed line-clamp-3">
+        {modItem.description || modItem.slug}
+      </p>
+
+      <div className="mt-auto pt-2.5 border-t border-[#2a2a30] flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           data-sfx="tab"
@@ -1054,6 +1831,169 @@ function TrackedModCard({
           <Tag className="w-3 h-3 text-orange-400" />
           <span>Ubah Versi</span>
         </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onRemove && (
+            <button
+              type="button"
+              onClick={onRemove}
+              className="p-1.5 text-stone-400 hover:text-red-400 transition-colors"
+              title={
+                isDependency
+                  ? "Dependency wajib — hati-hati sebelum menghapus"
+                  : "Hapus mod dari instance ini"
+              }
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+          <ModToggleSwitch checked={modItem.enabled} onChange={onToggle} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ModrinthResultCard({
+  hit,
+  layout,
+  tracked,
+  isOnline,
+  onAdd,
+  onPickVersion,
+}: {
+  hit: ModrinthSearchItem;
+  layout: LayoutMode;
+  tracked: { listKind: "default" | "extra"; item: ModToggleItem } | null;
+  isOnline: boolean;
+  onAdd: () => void;
+  onPickVersion: () => void;
+}) {
+  const added = Boolean(tracked);
+
+  if (layout === "compact") {
+    return (
+      <div
+        className="mc-card p-3 flex flex-col gap-2.5 hover:border-[#555562] transition-colors"
+        title={`${hit.title} — ${hit.description}`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <ModIconThumb
+            iconUrl={hit.icon_url}
+            name={hit.title}
+            fallback="package"
+            sizeClass="w-11 h-11"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs text-white font-medium truncate leading-snug">{hit.title}</div>
+            <div className="text-[10px] text-stone-400 truncate mt-0.5">
+              {hit.category ? `${hit.category} • ` : ""}
+              {formatDownloadCount(hit.downloads)}
+            </div>
+          </div>
+        </div>
+        <div className="mt-auto flex items-center justify-between gap-1.5 pt-2 border-t border-[#2a2a30]">
+          <span className="text-[10px] text-stone-500 truncate min-w-0">
+            {tracked?.item.version_number ? `📌 ${tracked.item.version_number}` : hit.author}
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-sfx="tab"
+              disabled={!isOnline}
+              onClick={onPickVersion}
+              title={
+                added
+                  ? "Ubah versi mod yang digunakan pada instance ini"
+                  : "Pilih versi Modrinth spesifik (opsional)"
+              }
+              className="p-1 bg-[#18181f] hover:bg-[#262632] border border-[#3a3a48] hover:border-orange-500/70 text-orange-400 transition-colors disabled:opacity-40"
+            >
+              <Tag className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              disabled={added}
+              onClick={onAdd}
+              className={`px-2 py-1 text-[11px] shrink-0 inline-flex items-center justify-center gap-1 ${
+                added
+                  ? "bg-[#1a2e18] border border-emerald-700/60 text-emerald-400"
+                  : "mc-small-green-btn text-white"
+              }`}
+            >
+              {added ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+              <span>{added ? "Ada" : "Tambah"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mc-card p-3.5 flex flex-col gap-3">
+      <div className="flex items-start gap-3 min-w-0">
+        <ModIconThumb
+          iconUrl={hit.icon_url}
+          name={hit.title}
+          fallback="package"
+          sizeClass="w-12 h-12"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="text-sm text-white font-medium leading-tight truncate">{hit.title}</div>
+          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+            {hit.category && renderModCategoryBadge(hit.category, true)}
+            <span className="text-[10px] text-stone-500">
+              {formatDownloadCount(hit.downloads)}
+            </span>
+          </div>
+          <div className="text-[10.5px] text-stone-400 truncate mt-0.5">oleh {hit.author}</div>
+          {tracked?.item.version_number && (
+            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] bg-orange-950/60 border border-orange-500/50 text-orange-300">
+              <Tag className="w-2.5 h-2.5" />
+              <span>Pinned: {tracked.item.version_number}</span>
+            </div>
+          )}
+        </div>
+      </div>
+      <p className="text-xs text-stone-300/90 leading-relaxed line-clamp-3">{hit.description}</p>
+      <div className="mt-auto pt-2.5 border-t border-[#2a2a30] flex items-center justify-between gap-2">
+        <span className="text-[10px] text-stone-500 font-mono truncate">{hit.slug}</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-sfx="tab"
+            disabled={!isOnline}
+            onClick={onPickVersion}
+            title={
+              added
+                ? "Ubah versi mod yang digunakan pada instance ini"
+                : "Pilih versi Modrinth spesifik (opsional) sebelum menambah"
+            }
+            className="px-2 py-1.5 text-[10.5px] bg-[#18181f] hover:bg-[#262632] border border-[#3a3a48] hover:border-orange-500/70 text-stone-200 hover:text-white inline-flex items-center justify-center gap-1 transition-colors disabled:opacity-40"
+          >
+            <Tag className="w-3 h-3 text-orange-400" />
+            <span>{added ? "Ubah Versi" : "Pilih Versi"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={added}
+            onClick={onAdd}
+            title={
+              added
+                ? "Mod sudah ada di instance ini"
+                : "Tambah langsung dengan versi terbaru kompatibel"
+            }
+            className={`px-2.5 py-1.5 text-xs shrink-0 inline-flex items-center gap-1 ${
+              added
+                ? "bg-[#1a2e18] border border-emerald-700/60 text-emerald-400"
+                : "mc-small-green-btn text-white"
+            }`}
+          >
+            {added ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+            <span>{added ? "Ditambah" : "Tambah"}</span>
+          </button>
+        </div>
       </div>
     </div>
   );
